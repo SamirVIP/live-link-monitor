@@ -183,9 +183,18 @@ class Database:
         else:
             self.dialect = "sqlite"
             self.database_url = ""
+            # On Vercel without DATABASE_URL (Neon not added yet) the project
+            # filesystem is read-only; /tmp is the only writable place. That
+            # storage is ephemeral (test/preview only) — permanent data needs
+            # DATABASE_URL. Locally the default stays data/monitor.db.
+            default_path = ("/tmp/monitor.db" if os.environ.get("VERCEL")
+                            else "data/monitor.db")
             self.path = str(path or os.environ.get("DATABASE_PATH",
-                                                   "data/monitor.db"))
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+                                                   default_path))
+            try:
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                self.path = "/tmp/monitor.db"
         self._write_lock = threading.Lock()
         self._init_schema()
 
