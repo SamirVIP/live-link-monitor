@@ -13,9 +13,11 @@ checked again** until you manually reset it.
   icon is hand-coded inline SVG (one reusable `icon()` system in
   `app/static/app.js`, consistent stroke + rounded caps + `currentColor`).
 - All timestamps in **Bangladesh time (Asia/Dhaka, UTC+6)**, 12-hour format.
-- FastAPI + SQLite + vanilla JS/CSS (no CDN, works offline). Background
-  scheduler runs inside the server process and resumes from the database
-  after restarts — monitoring continues with the browser closed.
+- FastAPI + vanilla JS/CSS (no CDN, works offline). Two run modes, same
+  codebase: **persistent** (local/Render: SQLite + background scheduler in
+  the server process) and **Vercel serverless** (Neon Postgres +
+  cron-driven checking window — see "Deploy on Vercel (free)" below).
+  Either way monitoring continues with the browser closed.
 
 ## Run locally
 
@@ -34,7 +36,7 @@ Open http://localhost:8000. With no `SITE_PASSWORD` set the dashboard is open
 ./run-tests.sh
 ```
 
-This creates `.venv` if needed and runs `tests/test_workflow.py` (**118
+This creates `.venv` if needed and runs `tests/test_workflow.py` (**185
 checks**): a temp database, a local target server flipping 404 → 200, a fake
 SMTP sink, a local Resend API stub, and a mocked push sender. It verifies
 the full workflow (add → not working → flip → WORKING + first-working time +
@@ -48,8 +50,13 @@ never touching working/paused links, auto-title from the page `<title>`
 (user titles never overwritten), Gmail setup states, Resend auth/from/to/
 subject/HTML against the stub, Resend-preferred-over-SMTP and SMTP fallback,
 the onboarding-sender error hint, test emails, SSRF blocking, interval
-validation, edit rules, pin sorting, the background scheduler, and the
-password gate. No real email or push is sent.
+validation, edit rules, pin sorting, the background scheduler, the
+password gate, the Resend key saved in website Settings (masked-only
+responses, env precedence, encryption at rest, decryption-failure
+recovery), Vercel serverless mode (window-loop exact timing, overlap
+claims, cron auth, SSE polling fallback), and — when the test-only
+`pgserver` package is installed — the same core workflow against a real
+local Postgres. No real email or push is sent.
 
 ## How checking works
 
@@ -137,13 +144,34 @@ buttons) with a plain-text fallback. See `email-preview.html` /
 verification and test emails use the same design family.
 
 **Sending provider — Resend (recommended).** Should you send your Resend
-API key? **No — never paste it in chat, frontend code, or GitHub.** Put it
-only in the server environment:
+API key in chat? **No — never paste it in chat, frontend code, or GitHub.**
+Add it yourself, one of two ways:
 
-1. Create a free account at resend.com and create an API key.
-2. Set on the server: `RESEND_API_KEY=re_...` (and optionally
-   `RESEND_FROM=Live Link Monitor <alerts@yourdomain.com>`).
-3. In the website, enter your Gmail and verify it. Done.
+**Way 1 — in the website (recommended, easiest):**
+
+1. Create a free account at resend.com and create an API key
+   (resend.com → API Keys).
+2. Open the website → **Settings → Email notifications → Resend API key**,
+   paste the key, and tap **Save key**. The website verifies it with
+   Resend, then stores it only on your server (encrypted at rest when
+   `SESSION_SECRET` or `SITE_PASSWORD` is set) and never shows it again —
+   only a masked form like `re_••••••••3f9a`. Replace/Remove buttons are
+   in the same place, and an optional sender address can be saved there
+   too. The key takes effect immediately, no restart needed.
+3. Enter your Gmail in the setup card and verify it. Done — use
+   **Send test email** to confirm.
+
+**Way 2 — server environment variable:** set `RESEND_API_KEY=re_...` in
+your hosting dashboard (and optionally `RESEND_FROM=...`). If the env var
+is set it **takes precedence** over a key saved in Settings, and the
+Settings input is disabled with an explanation. Same for `RESEND_FROM`
+over the Settings sender address.
+
+Security notes: always set `SITE_PASSWORD` on a public deployment —
+without it, anyone who can open the site could change email settings
+(the Settings page shows a warning banner in that state). Keep the
+database file private: it holds the saved key. The key never appears in
+exports, the activity log, or any API response.
 
 Important Resend rule: the default sender `onboarding@resend.dev` can
 **only send to the email address of your own Resend account** until you
@@ -155,8 +183,8 @@ The free tier (3,000 emails/month at the time of writing) is far more
 than link alerts need. `RESEND_API_URL` exists only so tests can point at
 a local stub — leave it unset in production.
 
-**SMTP fallback (Gmail App Password).** If `RESEND_API_KEY` is not set,
-email goes over SMTP using server env vars only:
+**SMTP fallback (Gmail App Password).** If no Resend key is set (neither
+env var nor Settings), email goes over SMTP using server env vars only:
 
 1. Turn on 2-Step Verification on the Google account.
 2. Create an **App Password** (Google Account → Security → App passwords).
@@ -176,9 +204,10 @@ Subject: `Your Link Is Now Working!`
 ### Exactly-once delivery
 On the not-working → working transition, notification rows are written to an
 **outbox table in the same database transaction** as the status change. A
-background sender delivers them with exponential backoff (up to 8 attempts)
+sender delivers them with exponential backoff (up to 8 attempts)
 and marks them sent, so normal operation sends each notification exactly
-once. Honest caveat: if the server crashes in the tiny window after SMTP/push
+once — including when serverless invocations overlap, because each outbox
+row (and each link check) is claimed atomically in the database first. Honest caveat: if the server crashes in the tiny window after SMTP/push
 accepts a message but before it's marked sent, that one notification can be
 sent twice after restart — SMTP has no idempotency keys, so no system can
 fully close that window. Resetting a link clears the flags, so a later
@@ -192,11 +221,14 @@ See `.env.example`. The important ones:
 |---|---|
 | `SITE_PASSWORD` | Dashboard password. **Must be set for any public deployment** — unset means anyone can open it. Login cookie is HMAC-signed, HttpOnly, 7 days. |
 | `SESSION_SECRET` | Cookie signing secret (recommended; derived from the password if unset). |
-| `CRON_SECRET` | Enables `POST /api/internal/check-due` with header `X-Cron-Secret: …` (or `Authorization: Bearer …`) for external cron on hosts that sleep. Respects the pause toggle; never checks working links. |
-| `DATABASE_PATH` | SQLite file (default `data/monitor.db`). Put it on a persistent disk. |
+| `CRON_SECRET` | Enables `GET|POST /api/internal/check-due` with header `X-Cron-Secret: …` or `Authorization: Bearer …` (external cron / Vercel Cron). Runs the exact-timing window loop; respects the pause toggle; never checks working links. |
+| `DATABASE_URL` | Postgres connection string (Neon on Vercel, added automatically by the Storage integration). When set, Postgres is used; otherwise SQLite at `DATABASE_PATH`. |
+| `CRON_WINDOW_SECONDS` | Window-loop length per check-due call (default 50, hard cap 55 to stay inside Vercel's 60s function limit). |
+| `SERVERLESS_MODE` | `true` forces serverless behaviour (no background loops, polling instead of SSE). Auto-detected on Vercel via the `VERCEL` env var. |
+| `DATABASE_PATH` | SQLite file (default `data/monitor.db`, local/Render mode). Put it on a persistent disk. Ignored when `DATABASE_URL` is set. |
 | `PUBLIC_BASE_URL` | Public site URL for email verification links and the email's Open dashboard button. |
-| `RESEND_API_KEY` | **Recommended email provider.** Server env only — never in chat/frontend/GitHub. When set, Resend is used and SMTP is ignored. |
-| `RESEND_FROM` | Sender address. Default `Live Link Monitor <onboarding@resend.dev>` (can only mail your own Resend account email until you verify a domain). |
+| `RESEND_API_KEY` | **Recommended email provider.** Or paste the key in website Settings instead (stored server-side, encrypted when `SESSION_SECRET`/`SITE_PASSWORD` is set). Env var takes precedence over the Settings key. Never in chat/frontend/GitHub. When a Resend key is set, SMTP is ignored. |
+| `RESEND_FROM` | Sender address; overrides the Settings sender. Default `Live Link Monitor <onboarding@resend.dev>` (can only mail your own Resend account email until you verify a domain). |
 | `RESEND_API_URL` | Testing only (local stub). Leave unset in production. |
 | `SMTP_*` | SMTP fallback email sending (see above). |
 | `VAPID_*` | Optional Web Push keys / subject. |
@@ -213,26 +245,84 @@ See `.env.example`. The important ones:
   Fully preventing this needs IP-pinned connections with SNI/Host handling,
   which is out of scope here; the password gate + SSRF checks cover the
   realistic single-user threat model.
-- Keep the database file private: it contains your links, settings, push
-  subscriptions, and the generated VAPID private key.
+- Keep the database file private: it contains your links, settings
+  (including the Resend API key saved in Settings, encrypted at rest when
+  `SESSION_SECRET` or `SITE_PASSWORD` is set), push subscriptions, and
+  the generated VAPID private key. If the server secret changes, a saved
+  key can no longer be decrypted — Settings then asks you to paste it
+  again instead of failing.
 
-## Hosting — read this before deploying
+## Deploy on Vercel (free)
 
-This app needs a **persistent process with a persistent disk**: the
-background loop runs inside the server and SQLite is a file.
+The same codebase runs on Vercel serverless. There is no background loop
+there, so checking is driven by calls to `POST /api/internal/check-due`:
+each call runs a ~50-second **window loop** that checks every due link
+(due = last check + your exact Settings interval), sends any WORKING
+alerts in the same call, and sleeps inside the window until the next link
+is due. A free external cron calling it **every minute** therefore keeps
+30-second to 10-minute intervals accurate to within a few seconds, day and
+night, browser closed. While the dashboard tab is open it also triggers a
+check pass every 30 seconds. Data lives in Neon Postgres, so links,
+settings (including your Resend key), history and push subscriptions are
+permanent.
 
-- **Good:** VPS / home server / Docker anywhere with a volume: ideal.
+Exact steps:
+
+1. In Vercel, **Add New → Project** and import the GitHub repo
+   `SamirVIP/live-link-monitor`. Framework preset: **Other**. Don't deploy
+   yet if Vercel lets you configure first; if it deploys immediately,
+   that's fine — finish the steps below and redeploy.
+2. In the project, open **Storage → Create Database / Marketplace** and
+   add **Neon Postgres** (free plan). Connect it to this project — Vercel
+   adds `DATABASE_URL` automatically. (Without it the app has nowhere
+   permanent to store data on Vercel.)
+3. In **Settings → Environment Variables**, add:
+   - `SITE_PASSWORD` — your dashboard password (required; without it
+     anyone who finds the site can open it).
+   - `SESSION_SECRET` — a long random string (also encrypts your saved
+     Resend key; keep it stable).
+   - `CRON_SECRET` — another long random string (the external cron uses
+     it; keep it private).
+4. **Deploy** (or Redeploy). Open the `*.vercel.app` URL, then set
+   `PUBLIC_BASE_URL` to that exact URL in Environment Variables and
+   redeploy once more (email buttons/verification links use it).
+5. Create the free external cron at **cron-job.org**: new cronjob, URL
+   `https://<your-domain>/api/internal/check-due`, schedule **every
+   1 minute**, request method **POST**, and add header
+   `X-Cron-Secret: <your CRON_SECRET>`. Save and enable it.
+6. Open the site, log in with your site password, go to
+   **Settings → Email notifications → Resend API key**, paste your Resend
+   key, then enter your Gmail in the setup card, verify the code, and tap
+   **Send test email**. Add links — monitoring is live.
+
+Honest timing and limits:
+
+- **With** the 1-minute external cron: checks happen at your set interval
+  within a few seconds (the window loop sleeps to the exact due time).
+  **Without** it, checks only happen while the dashboard tab is open
+  (every 30s) plus the built-in daily safety cron in `vercel.json`
+  (Vercel Hobby cron limit) — so do step 5.
+- Free tiers have caps: Vercel Hobby function/usage limits, Neon free
+  storage (~0.5 GB) and compute hours, cron-job.org free 1-minute jobs.
+  A personal monitor with a handful of links is far below all of them;
+  hundreds of links checking every 30 seconds would not be.
+- Overlapping calls (cron + dashboard + daily cron) cannot double-check
+  a link or double-send an alert: both are claimed atomically in the
+  database (`checking_until` / `claimed_until`).
+- Live updates on Vercel use 5-second polling instead of SSE; the
+  dashboard still updates itself and celebrates WORKING links.
+
+## Other hosting (persistent process)
+
+- **VPS / home server / Docker** with a volume: ideal, SQLite mode.
   `docker build -t live-link-monitor . && docker run -p 8000:8000 -v llm-data:/data --env-file .env live-link-monitor`
-- **Good:** Render with the included `render.yaml` (Docker + persistent disk,
-  paid instance). **Free Render sleeps when idle** — monitoring pauses while
-  asleep. An external cron (e.g. cron-job.org) calling
-  `POST /api/internal/check-due` every few minutes with the `CRON_SECRET`
-  header wakes it and triggers due checks, but then checks only happen on
-  cron calls, and without a paid disk the database is wiped on restart.
-- **Not possible:** **Vercel / serverless cannot run this**: no long-lived background loop
-  for 3-minute checks and no persistent SQLite file. Don't deploy it there.
+- **Render** with the included `render.yaml` (Docker + persistent disk,
+  paid instance). **Free Render sleeps when idle** — monitoring pauses
+  while asleep unless an external cron calls
+  `POST /api/internal/check-due` (window loop included), and without a
+  paid disk the SQLite database is wiped on restart.
 - Put it behind HTTPS (required for Web Push; also protects the login
-  cookie). Most hosts above provide HTTPS automatically.
+  cookie). Vercel/Render provide HTTPS automatically.
 
 ## API summary
 
@@ -244,10 +334,12 @@ background loop runs inside the server and SQLite is a file.
 `GET /api/export.json`, `GET /api/export.csv`, `POST /api/import`,
 `GET /api/stats`,
 `GET /api/events` (SSE), `GET|PUT /api/settings`,
+`POST|DELETE /api/settings/resend-key`, `PUT /api/settings/resend-from`,
 `POST /api/settings/email`, `POST /api/settings/email/send-verification`,
 `POST /api/settings/email/verify`, `POST /api/settings/email/test`,
 `GET /verify-email?token=…`,
 `GET /api/push/public-key`, `POST|DELETE /api/push/subscribe`,
 `POST /api/push/test`, `POST /api/login|logout`, `GET /api/health`,
-`POST /api/internal/check-due` (cron secret).
+`POST /api/check-due-now` (dashboard driver, login-protected),
+`GET|POST /api/internal/check-due` (cron secret, window loop).
 Link objects include UTC ISO timestamps plus `*_bdt` formatted strings.

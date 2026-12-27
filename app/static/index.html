@@ -69,6 +69,8 @@
             <span data-icon="shield"></span>Verify</button>
         </div>
         <p class="setup-status" id="setupStatus"></p>
+        <button class="pill-btn hidden" id="setupSettingsBtn" type="button">
+          <span data-icon="key"></span>Open Settings to add Resend key</button>
       </div>
       <div class="setup-done hidden" id="setupDone">
         <span class="setup-chip"><span data-icon="check"></span><span id="setupDoneText"></span></span>
@@ -171,6 +173,44 @@
     </div>
 
     <h3>Email notifications</h3>
+    <div class="warn-banner hidden" id="securityWarning">
+      <span data-icon="alert"></span>
+      <span>No site password is set on the server, so anyone who can open this
+        website could change these email settings. Set <code>SITE_PASSWORD</code>
+        in your hosting dashboard to protect it.</span>
+    </div>
+
+    <div class="resend-box">
+      <p class="resend-title"><span data-icon="key"></span> Resend API key</p>
+      <p class="muted" id="resendKeyStatus">Checking…</p>
+      <div id="resendKeyForm">
+        <div class="key-row">
+          <input type="password" id="setResendKey" placeholder="re_xxxxxxxxxxxxxxxx"
+                 autocomplete="off" autocapitalize="off" spellcheck="false"
+                 aria-label="Resend API key">
+          <button class="pill-btn" id="saveResendKeyBtn" type="button">
+            <span data-icon="key"></span>Save key</button>
+        </div>
+        <p class="muted">Get a free key at <strong>resend.com → API Keys</strong>.
+          Paste it here once — it is stored only on your server, used to send
+          your alert emails, and never shown again after saving.</p>
+      </div>
+      <div class="key-saved hidden" id="resendKeySaved">
+        <span class="masked-key" id="resendKeyMasked"></span>
+        <button class="pill-btn" id="replaceResendKeyBtn" type="button">
+          <span data-icon="refresh"></span>Replace</button>
+        <button class="pill-btn danger" id="removeResendKeyBtn" type="button">
+          <span data-icon="trash"></span>Remove</button>
+      </div>
+      <label class="field"><span>Sender address (optional)</span>
+        <input type="text" id="setResendFrom" autocomplete="off"
+               placeholder="Live Link Monitor &lt;alerts@yourdomain.com&gt;"></label>
+      <div class="btn-row">
+        <button class="pill-btn" id="saveResendFromBtn" type="button">Save sender</button>
+      </div>
+      <p class="muted" id="resendFromStatus"></p>
+    </div>
+
     <p class="muted" id="providerStatus"></p>
     <label class="field"><span>Your Gmail address for working-link alerts</span>
       <input type="email" id="setEmail" placeholder="yourname@gmail.com" autocomplete="email"></label>

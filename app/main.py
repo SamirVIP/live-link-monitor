@@ -10,6 +10,7 @@ Single-user, server-side monitoring:
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import hashlib
 import hmac
@@ -67,6 +68,7 @@ class AppState:
     public_base_url: str = ""
     vapid_subject: str = "mailto:admin@example.com"
     start_scheduler: bool = True
+    serverless: bool = False
     in_flight: set[int] = field(default_factory=set)
     semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(5))
     sse_queues: set[asyncio.Queue] = field(default_factory=set)
@@ -104,6 +106,175 @@ def set_setting(state: AppState, key: str, value: str) -> None:
 def get_raw_setting(state: AppState, key: str) -> str | None:
     row = state.db.query_one("SELECT value FROM settings WHERE key=?", (key,))
     return row["value"] if row else None
+
+
+def delete_setting(state: AppState, key: str) -> None:
+    state.db.execute("DELETE FROM settings WHERE key=?", (key,))
+
+
+# ------------------------------------------------- Resend key in website settings
+#
+# The user can paste his Resend API key in Settings instead of using the
+# RESEND_API_KEY environment variable. Resolution order for sending:
+#   env RESEND_API_KEY  >  key saved in Settings  >  SMTP env  >  none.
+# The full key is stored only in the DB (encrypted at rest when a server
+# secret is available) and is NEVER returned to the frontend — only its
+# masked last 4 characters and where it came from.
+
+RESEND_KEY_SETTING = "resend_api_key"
+RESEND_FROM_SETTING = "resend_from"
+
+
+def _encryption_secret() -> str:
+    """Server secret used to encrypt the saved key at rest ('' if none)."""
+    return os.environ.get("SESSION_SECRET", "") or os.environ.get("SITE_PASSWORD", "")
+
+
+def _fernet():
+    secret = _encryption_secret()
+    if not secret:
+        return None
+    from cryptography.fernet import Fernet
+
+    digest = hashlib.sha256(("llm-resend-key:" + secret).encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def store_resend_key(state: AppState, api_key: str) -> bool:
+    """Save the key in settings; returns True if encrypted at rest."""
+    fernet = _fernet()
+    if fernet is not None:
+        stored = "enc:v1:" + fernet.encrypt(api_key.encode()).decode()
+        encrypted = True
+    else:
+        # No server secret to derive an encryption key from. Stored plainly;
+        # the Settings UI warns to set SITE_PASSWORD in this state.
+        stored = "plain:v1:" + api_key
+        encrypted = False
+    set_setting(state, RESEND_KEY_SETTING, stored)
+    set_setting(state, "resend_key_last4", api_key[-4:])
+    return encrypted
+
+
+def read_saved_resend_key(state: AppState) -> tuple[str | None, str]:
+    """Return (key, state): state is 'none', 'ok', or 'unreadable'.
+
+    'unreadable' means a key is saved but cannot be decrypted (the server
+    secret changed since it was saved). Callers treat it as not configured
+    and ask the user to paste the key again — never crash.
+    """
+    stored = get_raw_setting(state, RESEND_KEY_SETTING)
+    if not stored:
+        return None, "none"
+    if stored.startswith("plain:v1:"):
+        return stored[len("plain:v1:"):], "ok"
+    if stored.startswith("enc:v1:"):
+        fernet = _fernet()
+        if fernet is None:
+            return None, "unreadable"
+        try:
+            return fernet.decrypt(stored[len("enc:v1:"):].encode()).decode(), "ok"
+        except Exception:
+            return None, "unreadable"
+    return None, "unreadable"
+
+
+def mask_resend_key(api_key: str) -> str:
+    return "re_" + "•" * 8 + api_key[-4:]
+
+
+def effective_resend_from(state: AppState) -> tuple[str, str]:
+    """(sender, source): env RESEND_FROM > Settings sender > default."""
+    env_from = notifications.resend_env_from()
+    if env_from:
+        return env_from, "env"
+    saved = (get_raw_setting(state, RESEND_FROM_SETTING) or "").strip()
+    if saved:
+        return saved, "settings"
+    return notifications.DEFAULT_RESEND_FROM, "default"
+
+
+def effective_resend_config(state: AppState) -> dict | None:
+    """The Resend config sending should use right now, or None.
+
+    Read fresh on every send so a key added/removed in Settings takes
+    effect immediately, without restarting the server.
+    """
+    from_address, _ = effective_resend_from(state)
+    env_key = notifications.resend_env_key()
+    if env_key:
+        return notifications.make_resend_config(env_key, from_address, source="env")
+    saved_key, key_state = read_saved_resend_key(state)
+    if key_state == "ok" and saved_key:
+        return notifications.make_resend_config(saved_key, from_address,
+                                                source="settings")
+    return None
+
+
+def resolve_email_sender(state: AppState):
+    """Email sender callable: test hook if set, else the real sender bound
+    to the effective Resend config (resolved per call, so Settings changes
+    apply at once — including to queued outbox retries)."""
+    if state.email_sender is not None:
+        return state.email_sender
+
+    def sender(to_address, subject, body, html=None):
+        notifications.send_email(
+            to_address, subject, body, html=html,
+            resend_cfg=effective_resend_config(state))
+
+    return sender
+
+
+def resend_settings_status(state: AppState) -> dict:
+    """Frontend-safe Resend status: source + masked key only, never the key."""
+    env_key = notifications.resend_env_key()
+    saved_key, key_state = read_saved_resend_key(state)
+    from_address, from_source = effective_resend_from(state)
+    status = {
+        "resend_key_saved": key_state != "none",
+        "resend_key_encrypted": (get_raw_setting(state, RESEND_KEY_SETTING) or "")
+                                .startswith("enc:v1:"),
+        "resend_key_verified": get_raw_setting(state, "resend_key_verify_state") or "",
+        "resend_from": from_address,
+        "resend_from_source": from_source,
+        "resend_from_settings": (get_raw_setting(state, RESEND_FROM_SETTING) or ""),
+        # Anyone who can open the site can change email settings unless a
+        # site password is set — the UI shows a warning banner then.
+        "security_warning": not state.site_password,
+    }
+    if env_key:
+        status.update({
+            "resend_key_source": "env",
+            "resend_key_status": "env",
+            "resend_key_masked": mask_resend_key(env_key),
+            "resend_key_error": "",
+        })
+    elif key_state == "ok" and saved_key:
+        status.update({
+            "resend_key_source": "settings",
+            "resend_key_status": "settings",
+            "resend_key_masked": mask_resend_key(saved_key),
+            "resend_key_error": "",
+        })
+    elif key_state == "unreadable":
+        last4 = get_raw_setting(state, "resend_key_last4") or ""
+        status.update({
+            "resend_key_source": "none",
+            "resend_key_status": "unreadable",
+            "resend_key_masked": ("re_" + "•" * 8 + last4) if last4 else "",
+            "resend_key_error": ("The saved Resend key could not be read "
+                                 "(the server secret changed). Paste the key "
+                                 "again to reconnect email."),
+        })
+    else:
+        status.update({
+            "resend_key_source": "none",
+            "resend_key_status": "none",
+            "resend_key_masked": "",
+            "resend_key_error": "",
+        })
+    return status
 
 
 # --------------------------------------------------------------------- links
@@ -336,6 +507,19 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
     row = fetch_link(state, link_id)
     if row is None or row["status"] == "working" or row.get("paused"):
         return None
+    # Cross-invocation claim: overlapping serverless invocations (external
+    # cron + dashboard + daily safety cron) must not double-check one link.
+    # The conditional UPDATE is atomic on both SQLite and Postgres; only
+    # the invocation that flips checking_until into the future proceeds.
+    # The claim expires on its own if that invocation dies mid-check.
+    claim_until = iso(utcnow() + timedelta(seconds=180))
+    claimed = state.db.execute_rowcount(
+        """UPDATE links SET checking_until=? WHERE id=?
+           AND status='not_working' AND paused=0
+           AND (checking_until IS NULL OR checking_until <= ?)""",
+        (claim_until, link_id, iso(utcnow())))
+    if not claimed:
+        return None
     state.in_flight.add(link_id)
     broadcast(state, {"type": "checking", "link_id": link_id,
                       "stats": compute_stats(state)})
@@ -366,6 +550,7 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
         # If the URL was edited or the link was reset/working/paused while we
         # were checking, this result belongs to the old state — discard it.
         if current["url"] != url_snapshot or current["status"] == "working" or current.get("paused"):
+            conn.execute("UPDATE links SET checking_until=NULL WHERE id=?", (link_id,))
             return serialize_link(state, current)
         # Auto-title: fill an empty title from the page <title>; never
         # overwrite a title the user typed.
@@ -378,7 +563,7 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
             transitioned = True
             conn.execute(
                 f"""UPDATE links SET status='working', last_checked_at=?, first_working_at=?,
-                   http_status=?, response_ms=?, last_error=NULL, force_due=0,
+                   http_status=?, response_ms=?, last_error=NULL, force_due=0, checking_until=NULL,
                    check_count=check_count+1, updated_at=?{title_sql} WHERE id=?""",
                 (now_iso, now_iso, result.http_status, result.response_ms, now_iso,
                  *title_params, link_id))
@@ -391,7 +576,7 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
         else:
             conn.execute(
                 f"""UPDATE links SET status='not_working', last_checked_at=?,
-                   http_status=?, response_ms=?, last_error=?, force_due=0,
+                   http_status=?, response_ms=?, last_error=?, force_due=0, checking_until=NULL,
                    check_count=check_count+1, updated_at=?{title_sql} WHERE id=?""",
                 (now_iso, result.http_status, result.response_ms, result.error, now_iso,
                  *title_params, link_id))
@@ -411,6 +596,10 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
     if transitioned:
         log.info("Link %s (%s) is now WORKING", link_id, url_snapshot)
         # Kick the outbox immediately instead of waiting for its loop tick.
+        # Serverless: no background tasks (the invocation may be frozen as
+        # soon as it responds) — the window loop / endpoint flushes instead.
+        if state.serverless:
+            return serialized
         task = asyncio.create_task(process_outbox(state))
         state.tasks.add(task)
         task.add_done_callback(state.tasks.discard)
@@ -471,10 +660,35 @@ def due_link_ids(state: AppState) -> list[int]:
     cutoff = iso(utcnow() - timedelta(seconds=settings["interval_seconds"]))
     rows = state.db.query_all(
         """SELECT id FROM links WHERE status='not_working' AND paused=0
+           AND (checking_until IS NULL OR checking_until <= ?)
            AND (force_due=1 OR last_checked_at IS NULL OR last_checked_at <= ?)
            ORDER BY id""",
-        (cutoff,))
+        (iso(utcnow()), cutoff))
     return [r["id"] for r in rows if r["id"] not in state.in_flight]
+
+
+def next_due_in_seconds(state: AppState) -> int | None:
+    """Seconds until the next not-working link is due (None = nothing to
+    check: no such links, all paused, or monitoring paused)."""
+    settings = get_settings(state)
+    if settings["monitoring_paused"]:
+        return None
+    now = utcnow()
+    best: float | None = None
+    rows = state.db.query_all(
+        """SELECT last_checked_at, force_due, checking_until FROM links
+           WHERE status='not_working' AND paused=0""")
+    for r in rows:
+        last = parse_iso(r["last_checked_at"])
+        due = now if (last is None or r["force_due"]) else \
+            last + timedelta(seconds=settings["interval_seconds"])
+        claim = parse_iso(r.get("checking_until"))
+        if claim is not None and claim > due:
+            due = claim
+        delta = (due - now).total_seconds()
+        if best is None or delta < best:
+            best = delta
+    return None if best is None else max(0, int(best))
 
 
 async def check_due(state: AppState) -> dict:
@@ -484,6 +698,56 @@ async def check_due(state: AppState) -> dict:
                              return_exceptions=True)
     return {"checked": len(ids), "link_ids": ids,
             "paused": get_settings(state)["monitoring_paused"]}
+
+
+async def run_check_window(state: AppState, window_seconds: float,
+                           allow_sleep: bool = True) -> dict:
+    """Serverless checking pass with an exact-timing window loop.
+
+    Repeatedly: check every due link (due = last_checked + user interval,
+    exactly), flush the notification outbox in the same invocation, then —
+    if the next due time falls inside the remaining window — sleep until
+    then and repeat. With an external cron calling every minute and a ~50s
+    window, intervals from 30s to 10min are honoured within a few seconds
+    even though each invocation is short-lived.
+    """
+    deadline = time.monotonic() + max(0.0, window_seconds)
+    checked = became_working = emails_sent = pushes_sent = 0
+    link_ids: list[int] = []
+    while True:
+        ids = due_link_ids(state)
+        if ids:
+            results = await asyncio.gather(
+                *(perform_check(state, i) for i in ids),
+                return_exceptions=True)
+            for link_id, result in zip(ids, results):
+                if isinstance(result, dict):
+                    checked += 1
+                    link_ids.append(link_id)
+                    if result.get("status") == "working":
+                        became_working += 1
+        outbox = await process_outbox(state)
+        emails_sent += outbox.get("emails_sent", 0)
+        pushes_sent += outbox.get("pushes_sent", 0)
+        if not allow_sleep:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        next_in = next_due_in_seconds(state)
+        if next_in is None or next_in > remaining:
+            break
+        # Sleep until the next link is due (small epsilon so it is due).
+        await asyncio.sleep(min(remaining, next_in + 0.05))
+    return {
+        "checked": checked,
+        "link_ids": link_ids,
+        "became_working": became_working,
+        "emails_sent": emails_sent,
+        "pushes_sent": pushes_sent,
+        "next_due_in_seconds": next_due_in_seconds(state),
+        "paused": get_settings(state)["monitoring_paused"],
+    }
 
 
 # --------------------------------------------------------------------- outbox
@@ -509,18 +773,31 @@ def _call_email_sender(sender, to_address: str, subject: str, body: str,
 async def process_outbox(state: AppState) -> dict:
     """Send pending notifications with backoff. Safe to call concurrently."""
     if state.outbox_lock.locked():
-        return {"sent": 0, "failed": 0, "skipped": True}
-    sent = failed = 0
+        return {"sent": 0, "emails_sent": 0, "pushes_sent": 0,
+                "failed": 0, "skipped": True}
+    sent = failed = emails_sent = pushes_sent = 0
     async with state.outbox_lock:
         now_iso = iso(utcnow())
         rows = state.db.query_all(
             """SELECT * FROM outbox WHERE status='pending' AND next_attempt_at <= ?
-               ORDER BY id LIMIT 50""", (now_iso,))
+               AND (claimed_until IS NULL OR claimed_until <= ?)
+               ORDER BY id LIMIT 50""", (now_iso, now_iso))
         for row in rows:
+            # Cross-invocation claim: only the invocation that flips
+            # claimed_until into the future may send this row, so overlapping
+            # cron/dashboard invocations cannot double-send. The claim
+            # expires if the sender dies mid-send; the row is then retried.
+            claimed = state.db.execute_rowcount(
+                """UPDATE outbox SET claimed_until=? WHERE id=?
+                   AND status='pending'
+                   AND (claimed_until IS NULL OR claimed_until <= ?)""",
+                (iso(utcnow() + timedelta(seconds=120)), row["id"], iso(utcnow())))
+            if not claimed:
+                continue
             payload = json.loads(row["payload_json"])
             try:
                 if row["kind"] == "email":
-                    sender = state.email_sender or notifications.send_email
+                    sender = resolve_email_sender(state)
                     await asyncio.to_thread(_call_email_sender, sender, payload["to"],
                                             payload["subject"], payload["body"],
                                             payload.get("html"))
@@ -539,35 +816,40 @@ async def process_outbox(state: AppState) -> dict:
                     if sub_id:
                         state.db.execute("DELETE FROM push_subscriptions WHERE id=?", (sub_id,))
                     state.db.execute(
-                        "UPDATE outbox SET status='failed', attempts=attempts+1, last_error=? WHERE id=?",
+                        "UPDATE outbox SET status='failed', attempts=attempts+1, claimed_until=NULL, last_error=? WHERE id=?",
                         (f"Push subscription expired (HTTP {status_code}); removed.", row["id"]))
                     failed += 1
                     continue
                 attempts = row["attempts"] + 1
                 if attempts >= 8:
                     state.db.execute(
-                        "UPDATE outbox SET status='failed', attempts=?, last_error=? WHERE id=?",
+                        "UPDATE outbox SET status='failed', attempts=?, claimed_until=NULL, last_error=? WHERE id=?",
                         (attempts, str(exc)[:500], row["id"]))
                     failed += 1
                 else:
                     backoff = min(3600, 30 * (2 ** attempts))
                     next_at = iso(utcnow() + timedelta(seconds=backoff))
                     state.db.execute(
-                        "UPDATE outbox SET attempts=?, next_attempt_at=?, last_error=? WHERE id=?",
+                        "UPDATE outbox SET attempts=?, next_attempt_at=?, claimed_until=NULL, last_error=? WHERE id=?",
                         (attempts, next_at, str(exc)[:500], row["id"]))
                 log.warning("Outbox %s (%s) attempt %s failed: %s",
                             row["id"], row["kind"], attempts, exc)
                 continue
             sent_at = iso(utcnow())
             state.db.execute(
-                "UPDATE outbox SET status='sent', attempts=attempts+1, sent_at=? WHERE id=?",
+                "UPDATE outbox SET status='sent', attempts=attempts+1, claimed_until=NULL, sent_at=? WHERE id=?",
                 (sent_at, row["id"]))
             if row["link_id"]:
                 column = "email_notified_at" if row["kind"] == "email" else "push_notified_at"
                 state.db.execute(f"UPDATE links SET {column}=? WHERE id=?",
                                  (sent_at, row["link_id"]))
             sent += 1
-    return {"sent": sent, "failed": failed, "skipped": False}
+            if row["kind"] == "email":
+                emails_sent += 1
+            else:
+                pushes_sent += 1
+    return {"sent": sent, "emails_sent": emails_sent,
+            "pushes_sent": pushes_sent, "failed": failed, "skipped": False}
 
 
 async def scheduler_loop(state: AppState) -> None:
@@ -664,6 +946,15 @@ class VerifyCodeIn(BaseModel):
     code: str
 
 
+class ResendKeyIn(BaseModel):
+    api_key: str
+    from_address: str = ""
+
+
+class ResendFromIn(BaseModel):
+    from_address: str = ""
+
+
 class PushSubscribeIn(BaseModel):
     subscription: dict
 
@@ -678,8 +969,14 @@ class LoginIn(BaseModel):
 
 # --------------------------------------------------------------------- app factory
 
-def create_app(db_path: str | None = None, start_scheduler: bool = True) -> FastAPI:
-    db = Database(db_path or os.environ.get("DATABASE_PATH", "data/monitor.db"))
+def _serverless_mode() -> bool:
+    """Vercel sets VERCEL=1; SERVERLESS_MODE=true forces it (tests/other hosts)."""
+    return _env_bool("SERVERLESS_MODE") or bool(os.environ.get("VERCEL"))
+
+
+def create_app(db_path: str | None = None, start_scheduler: bool = True,
+               database_url: str | None = None) -> FastAPI:
+    db = Database(db_path, database_url=database_url)
     site_password = os.environ.get("SITE_PASSWORD", "")
     session_secret = os.environ.get("SESSION_SECRET", "") or (
         hashlib.sha256(("llm:" + site_password).encode()).hexdigest() if site_password else "dev")
@@ -692,6 +989,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         public_base_url=os.environ.get("PUBLIC_BASE_URL", "").rstrip("/"),
         vapid_subject=os.environ.get("VAPID_SUBJECT", "mailto:admin@example.com"),
         start_scheduler=start_scheduler,
+        serverless=_serverless_mode(),
     )
     if state.allow_private:
         log.warning("ALLOW_PRIVATE_URLS=true — SSRF protection for private addresses is OFF (local testing only)")
@@ -699,7 +997,9 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         tasks = []
-        if state.start_scheduler:
+        # Serverless (Vercel): no background loops — invocations are driven
+        # by the external cron + dashboard check-due-now calls instead.
+        if state.start_scheduler and not state.serverless:
             tasks = [asyncio.create_task(scheduler_loop(state)),
                      asyncio.create_task(outbox_loop(state))]
         yield
@@ -887,6 +1187,8 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         if ids:
             await asyncio.gather(*(perform_check(state, i) for i in ids),
                                  return_exceptions=True)
+        if state.serverless:
+            await process_outbox(state)
         broadcast(state, {"type": "links_changed", "stats": compute_stats(state)})
         return {"checked": len(ids), "link_ids": ids, "stats": compute_stats(state)}
 
@@ -908,7 +1210,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
             clear_auto = bool(row.get("title_is_auto")) and body.title is None
             with state.db.transaction() as conn:
                 conn.execute(
-                    f"""UPDATE links SET url=?, status='not_working', last_checked_at=NULL,
+                    f"""UPDATE links SET url=?, status='not_working', last_checked_at=NULL, checking_until=NULL,
                        first_working_at=NULL, http_status=NULL, response_ms=NULL,
                        last_error=NULL, email_notified_at=NULL, push_notified_at=NULL,
                        force_due=1{", title='', title_is_auto=0" if clear_auto else ""},
@@ -993,6 +1295,8 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         if link_id in state.in_flight:
             raise HTTPException(409, "This link is already being checked.")
         result = await perform_check(state, link_id)
+        if state.serverless:
+            await process_outbox(state)
         return result or serialize_link(state, fetch_link(state, link_id))
 
     @app.post("/api/links/{link_id}/reset")
@@ -1003,7 +1307,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         now = iso(utcnow())
         with state.db.transaction() as conn:
             conn.execute(
-                """UPDATE links SET status='not_working', last_checked_at=NULL,
+                """UPDATE links SET status='not_working', last_checked_at=NULL, checking_until=NULL,
                    first_working_at=NULL, http_status=NULL, response_ms=NULL,
                    last_error=NULL, email_notified_at=NULL, push_notified_at=NULL,
                    force_due=1, updated_at=? WHERE id=?""", (now, link_id))
@@ -1148,6 +1452,10 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
     # ---- live updates (SSE) ----
     @app.get("/api/events")
     async def events(request: Request):
+        if state.serverless:
+            # No long-lived connections on serverless. 204 tells EventSource
+            # to stop reconnecting; the frontend's 5s polling takes over.
+            return Response(status_code=204)
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         state.sse_queues.add(queue)
 
@@ -1173,11 +1481,13 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
     def settings_payload() -> dict:
         s = get_settings(state)
         # Which provider is active — never the key/password itself.
-        s["email_provider"] = notifications.email_provider()
-        s["email_provider_label"] = notifications.email_provider_label()
-        s["email_configured"] = notifications.email_provider() is not None
+        cfg = effective_resend_config(state)
+        s["email_provider"] = notifications.email_provider(cfg)
+        s["email_provider_label"] = notifications.email_provider_label(cfg)
+        s["email_configured"] = notifications.email_provider(cfg) is not None
         s["smtp_configured"] = notifications.smtp_config() is not None
-        s["resend_configured"] = notifications.resend_config() is not None
+        s["resend_configured"] = cfg is not None
+        s.update(resend_settings_status(state))
         # Drives the dashboard Gmail setup card.
         if not s["notification_email"]:
             s["email_setup_state"] = "no_email"
@@ -1188,6 +1498,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         s["push_subscriptions"] = state.db.query_one(
             "SELECT COUNT(*) AS c FROM push_subscriptions")["c"]
         s["auth_required"] = bool(state.site_password)
+        s["serverless"] = state.serverless
         return s
 
     @app.get("/api/settings")
@@ -1216,6 +1527,94 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         broadcast(state, {"type": "stats", "stats": compute_stats(state)})
         return settings_payload()
 
+    # ---- Resend API key (added by the user in Settings, never in chat) ----
+    def validate_from_address(raw: str) -> str:
+        value = " ".join(raw.split())
+        if not value:
+            return ""
+        match = re.match(r"^(?:[^<>]+<)?([^<>\s]+@[^<>\s]+\.[^<>\s]+)>?$", value)
+        if not match or (("<" in value) != (">" in value)):
+            raise HTTPException(
+                422, "Sender must be an email address, or Name <email@example.com>.")
+        return value
+
+    @app.post("/api/settings/resend-key")
+    async def save_resend_key(body: ResendKeyIn):
+        if notifications.resend_env_key():
+            raise HTTPException(
+                409, "Resend is already connected via the RESEND_API_KEY server "
+                     "setting, which takes precedence. Change or remove that "
+                     "setting in your hosting dashboard to manage the key here.")
+        api_key = body.api_key.strip()
+        if not api_key or any(c.isspace() for c in api_key) or len(api_key) < 10:
+            raise HTTPException(
+                422, "That does not look like a Resend API key. Copy the full "
+                     "key from resend.com -> API Keys (it starts with re_).")
+        from_address = validate_from_address(body.from_address)
+        # Live-verify when possible. A 401 from Resend means the key is
+        # wrong: reject and save nothing. A network failure must not block
+        # setup: save and report that it could not be verified yet.
+        verify_state, verify_message = await asyncio.to_thread(
+            notifications.verify_resend_key, api_key)
+        if verify_state == "invalid":
+            raise HTTPException(422, verify_message)
+        if not api_key.startswith("re_") and verify_state == "unreachable":
+            raise HTTPException(
+                422, "That does not look like a Resend API key (they start "
+                     "with re_) and it could not be verified. Copy the full "
+                     "key from resend.com -> API Keys.")
+        encrypted = store_resend_key(state, api_key)
+        set_setting(state, "resend_key_verify_state",
+                    "verified" if verify_state in ("ok", "restricted") else "unverified")
+        if from_address and not notifications.resend_env_from():
+            set_setting(state, RESEND_FROM_SETTING, from_address)
+        # Activity log records the event only — never any key material.
+        log_activity(state, "resend_key_added",
+                     "Resend API key added in website settings")
+        payload = settings_payload()
+        payload["ok"] = True
+        payload["verified"] = verify_state in ("ok", "restricted")
+        payload["encrypted"] = encrypted
+        payload["message"] = (
+            "Resend connected. Your key is saved on your server and will "
+            "never be shown again."
+            if payload["verified"] else
+            "Key saved, but Resend could not be reached to verify it. "
+            "Send a test email to confirm it works.")
+        return payload
+
+    @app.delete("/api/settings/resend-key")
+    async def remove_resend_key():
+        _, key_state = read_saved_resend_key(state)
+        for key in (RESEND_KEY_SETTING, "resend_key_last4",
+                    "resend_key_verify_state"):
+            delete_setting(state, key)
+        if key_state != "none":
+            log_activity(state, "resend_key_removed",
+                         "Resend API key removed from website settings")
+        payload = settings_payload()
+        payload["ok"] = True
+        payload["message"] = "Resend API key removed."
+        return payload
+
+    @app.put("/api/settings/resend-from")
+    async def save_resend_from(body: ResendFromIn):
+        if notifications.resend_env_from():
+            raise HTTPException(
+                409, "The sender address is set via the RESEND_FROM server "
+                     "setting, which takes precedence. Change it in your "
+                     "hosting dashboard.")
+        from_address = validate_from_address(body.from_address)
+        if from_address:
+            set_setting(state, RESEND_FROM_SETTING, from_address)
+        else:
+            delete_setting(state, RESEND_FROM_SETTING)
+        payload = settings_payload()
+        payload["ok"] = True
+        payload["message"] = ("Sender address saved." if from_address
+                              else "Sender reset to the default.")
+        return payload
+
     # ---- email verification ----
     @app.post("/api/settings/email")
     async def set_email(body: EmailIn):
@@ -1236,10 +1635,11 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         email = settings["notification_email"]
         if not email:
             raise HTTPException(422, "Save your notification email first.")
-        if notifications.email_provider() is None and state.email_sender is None:
-            raise HTTPException(503, "Email sending is not configured on the server yet, "
-                                     "so a verification email cannot be sent. Set RESEND_API_KEY "
-                                     "(recommended) or the SMTP_* variables on the server (see README).")
+        if notifications.email_provider(effective_resend_config(state)) is None \
+                and state.email_sender is None:
+            raise HTTPException(503, "Email sending is not configured yet, so a "
+                                     "verification email cannot be sent. Open Settings "
+                                     "and add your Resend API key first (recommended).")
         token = secrets.token_urlsafe(32)
         code = f"{secrets.randbelow(1000000):06d}"
         set_setting(state, "email_verify_token_hash", hashlib.sha256(token.encode()).hexdigest())
@@ -1248,7 +1648,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         base = state.public_base_url or str(request.base_url).rstrip("/")
         subject, body_text, body_html = email_templates.verification_email(
             code, f"{base}/verify-email?token={token}")
-        sender = state.email_sender or notifications.send_email
+        sender = resolve_email_sender(state)
         try:
             await asyncio.to_thread(_call_email_sender, sender, email, subject,
                                     body_text, body_html)
@@ -1282,22 +1682,23 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         email = settings["notification_email"]
         if not email:
             raise HTTPException(422, "Save your notification email first.")
-        if notifications.email_provider() is None and state.email_sender is None:
-            raise HTTPException(503, "Email sending is not configured on the server yet. "
-                                     "Set RESEND_API_KEY (recommended) or the SMTP_* "
-                                     "variables on the server (see README).")
+        cfg = effective_resend_config(state)
+        if notifications.email_provider(cfg) is None and state.email_sender is None:
+            raise HTTPException(503, "Email sending is not configured yet. Open "
+                                     "Settings and add your Resend API key first "
+                                     "(recommended).")
         subject, body_text, body_html = email_templates.test_email(
-            notifications.email_provider_label(), format_dhaka(utcnow()),
+            notifications.email_provider_label(cfg), format_dhaka(utcnow()),
             dashboard_url=state.public_base_url)
-        sender = state.email_sender or notifications.send_email
+        sender = resolve_email_sender(state)
         try:
             await asyncio.to_thread(_call_email_sender, sender, email, subject,
                                     body_text, body_html)
         except Exception as exc:
             raise HTTPException(502, f"Could not send test email: {exc}")
-        return {"ok": True, "provider": notifications.email_provider(),
+        return {"ok": True, "provider": notifications.email_provider(cfg),
                 "message": f"Test email sent to {email} via "
-                           f"{notifications.email_provider_label()}."}
+                           f"{notifications.email_provider_label(cfg)}."}
 
     @app.get("/verify-email", include_in_schema=False)
     async def verify_email_link(token: str = ""):
@@ -1377,12 +1778,29 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True) -> Fast
         if not hmac.compare_digest(provided, state.cron_secret):
             raise HTTPException(401, "Invalid cron secret.")
 
-    @app.post("/api/internal/check-due")
+    @app.post("/api/check-due-now")
+    async def check_due_now():
+        """Dashboard-driven pass (serverless): the open tab calls this every
+        ~30s so timing stays exact while the user watches, even before the
+        external cron is set up. One quick pass, no sleeping. Protected by
+        the same site-password auth as every other API."""
+        result = await run_check_window(state, window_seconds=2,
+                                        allow_sleep=False)
+        return {**result, "stats": compute_stats(state)}
+
+    @app.api_route("/api/internal/check-due", methods=["GET", "POST"])
     async def internal_check_due(request: Request):
+        # GET + Authorization: Bearer <CRON_SECRET> is how Vercel Cron calls;
+        # POST + X-Cron-Secret is the external cron (cron-job.org) path.
         require_cron(request)
-        result = await check_due(state)
-        outbox = await process_outbox(state)
-        return {**result, "outbox": outbox, "stats": compute_stats(state)}
+        try:
+            window = float(os.environ.get("CRON_WINDOW_SECONDS", "50"))
+        except ValueError:
+            window = 50.0
+        window = max(0.0, min(window, 55.0))  # stay inside maxDuration 60
+        result = await run_check_window(state, window_seconds=window,
+                                        allow_sleep=True)
+        return {**result, "stats": compute_stats(state)}
 
     @app.post("/api/internal/process-outbox")
     async def internal_process_outbox(request: Request):

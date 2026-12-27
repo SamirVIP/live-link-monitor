@@ -1,9 +1,11 @@
 """Email (Resend API preferred, SMTP fallback) and Web Push delivery.
 
-Credentials come ONLY from environment variables on the server
-(RESEND_API_KEY / SMTP_*). Nothing here is ever sent to the frontend except
-the VAPID *public* key (public by design) and which email provider is
-active — never a key or password.
+The Resend API key comes from the RESEND_API_KEY server environment variable
+or from the website Settings (saved by the user in the dashboard, stored
+server-side in the database — see app.main). SMTP credentials come only from
+environment variables. Nothing here is ever sent to the frontend except the
+VAPID *public* key (public by design), which email provider is active, and
+the masked last 4 characters of the Resend key — never the key itself.
 """
 from __future__ import annotations
 
@@ -39,56 +41,133 @@ def smtp_config() -> dict | None:
     }
 
 
-def resend_config() -> dict | None:
-    api_key = os.environ.get("RESEND_API_KEY", "").strip()
-    if not api_key:
-        return None
+DEFAULT_RESEND_FROM = "Live Link Monitor <onboarding@resend.dev>"
+
+
+def resend_api_url() -> str:
+    # Override exists ONLY so tests can point at a local stub server.
+    return os.environ.get("RESEND_API_URL", "").strip().rstrip("/") \
+        or "https://api.resend.com"
+
+
+def resend_env_key() -> str:
+    return os.environ.get("RESEND_API_KEY", "").strip()
+
+
+def resend_env_from() -> str:
+    return os.environ.get("RESEND_FROM", "").strip()
+
+
+def make_resend_config(api_key: str, from_address: str = "",
+                       source: str = "settings") -> dict:
     return {
         "api_key": api_key,
-        "from": os.environ.get("RESEND_FROM", "").strip()
-                or "Live Link Monitor <onboarding@resend.dev>",
-        # Override exists ONLY so tests can point at a local stub server.
-        "api_url": os.environ.get("RESEND_API_URL", "").strip().rstrip("/")
-                   or "https://api.resend.com",
+        "from": from_address.strip() or DEFAULT_RESEND_FROM,
+        "api_url": resend_api_url(),
+        "source": source,
     }
 
 
-def email_provider() -> str | None:
+def resend_config() -> dict | None:
+    """Resend config from the server environment only (no DB settings)."""
+    api_key = resend_env_key()
+    if not api_key:
+        return None
+    return make_resend_config(api_key, resend_env_from(), source="env")
+
+
+def _resolve_resend_cfg(resend_cfg) -> dict | None:
+    """'auto' (default) = environment only; a dict = use it as-is;
+    None = Resend explicitly not configured (fall back to SMTP).
+
+    app.main passes the *effective* config (env key wins over the key saved
+    in website Settings) so a key added in Settings works immediately,
+    without a restart.
+    """
+    if isinstance(resend_cfg, dict):
+        return resend_cfg
+    if resend_cfg is None:
+        return None
+    return resend_config()
+
+
+def email_provider(resend_cfg="auto") -> str | None:
     """Active provider: 'resend' wins over 'smtp'; None = not configured."""
-    if resend_config() is not None:
+    if _resolve_resend_cfg(resend_cfg) is not None:
         return "resend"
     if smtp_config() is not None:
         return "smtp"
     return None
 
 
-def email_provider_label() -> str:
-    return {"resend": "Resend", "smtp": "SMTP (Gmail)"}.get(email_provider(), "Not configured")
+def email_provider_label(resend_cfg="auto") -> str:
+    return {"resend": "Resend", "smtp": "SMTP (Gmail)"}.get(
+        email_provider(resend_cfg), "Not configured")
 
 
-def send_email(to_address: str, subject: str, body: str, html: str | None = None) -> None:
+def verify_resend_key(api_key: str) -> tuple[str, str]:
+    """Lightweight live check of a Resend API key via GET /domains.
+
+    Returns (state, message):
+      "ok"          Resend accepted the key.
+      "restricted"  Key is valid but sending-only (Resend refuses other
+                    endpoints) — perfectly fine for this app.
+      "invalid"     Resend rejected the key (401/403) — do not save it.
+      "unreachable" Network/unknown error — caller may save unverified.
+    The key itself is never included in the message.
+    """
+    import httpx
+
+    try:
+        response = httpx.get(
+            f"{resend_api_url()}/domains",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=10,
+            trust_env=False,
+        )
+    except httpx.HTTPError:
+        return "unreachable", "Could not reach Resend to verify the key."
+    if response.status_code == 200:
+        return "ok", "Resend accepted the key."
+    name = message = ""
+    try:
+        data = response.json()
+        name = str(data.get("name") or "")
+        message = str(data.get("message") or "")
+    except Exception:
+        pass
+    if name == "restricted_api_key" or "restricted" in message.lower():
+        return "restricted", "Key is valid (sending-only permission)."
+    if response.status_code in (401, 403):
+        return "invalid", ("Resend rejected this API key. Copy the full key "
+                           "from resend.com -> API Keys and try again.")
+    return "unreachable", f"Resend returned HTTP {response.status_code} during verification."
+
+
+def send_email(to_address: str, subject: str, body: str, html: str | None = None,
+               resend_cfg="auto") -> None:
     """Send one email via the active provider (Resend preferred, SMTP fallback).
 
     Raises EmailNotConfigured if neither is set. Provider errors surface
     with the provider's own message so the UI can show what went wrong.
     """
-    provider = email_provider()
-    if provider == "resend":
-        _send_via_resend(to_address, subject, body, html)
+    cfg = _resolve_resend_cfg(resend_cfg)
+    if cfg is not None:
+        _send_via_resend(cfg, to_address, subject, body, html)
         return
-    if provider is None:
+    if smtp_config() is None:
         raise EmailNotConfigured(
-            "Email sending is not configured on the server yet. Set "
-            "RESEND_API_KEY (recommended) or SMTP_HOST / SMTP_USERNAME / "
-            "SMTP_PASSWORD in the server environment (see README)."
+            "Email sending is not configured yet. Open Settings and add your "
+            "Resend API key (recommended), or set RESEND_API_KEY / the SMTP_* "
+            "variables in the server environment (see README)."
         )
     _send_via_smtp(to_address, subject, body, html)
 
 
-def _send_via_resend(to_address: str, subject: str, body: str, html: str | None) -> None:
+def _send_via_resend(cfg: dict, to_address: str, subject: str, body: str,
+                     html: str | None) -> None:
     import httpx
 
-    cfg = resend_config()
     payload = {"from": cfg["from"], "to": [to_address], "subject": subject, "text": body}
     if html:
         payload["html"] = html
@@ -118,7 +197,8 @@ def _send_via_resend(to_address: str, subject: str, body: str, html: str | None)
             hint = (" Hint: the default onboarding@resend.dev sender can only "
                     "send to the email address of your own Resend account. "
                     "Use that same Gmail here, or verify your own domain in "
-                    "Resend and set RESEND_FROM to an address on it.")
+                    "Resend and set the sender address in Settings to an "
+                    "address on it.")
         raise RuntimeError(
             f"Resend rejected the email (HTTP {response.status_code})"
             + (f": {message}" if message else "") + hint)

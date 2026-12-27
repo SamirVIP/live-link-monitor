@@ -39,6 +39,7 @@ const ICONS = {
   note: '<path d="M6 3.5h9L19.5 8v12.5h-13.5Z"/><path d="M14.5 3.5V8.5h5"/><path d="M9 13h6.5M9 16.8h6.5"/>',
   star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8Z"/>',
   globe: '<circle cx="12" cy="12" r="8.8"/><path d="M3.2 12h17.6"/><path d="M12 3.2c2.4 2.4 3.6 5.4 3.6 8.8s-1.2 6.4-3.6 8.8c-2.4-2.4-3.6-5.4-3.6-8.8S9.6 5.6 12 3.2Z"/>',
+  key: '<circle cx="8" cy="15.5" r="4.5"/><circle cx="8" cy="15.5" r="1.1"/><path d="m11.3 12.2 8.2-8.2"/><path d="m15.8 7.7 3 3"/><path d="m13.2 10.3 2.4 2.4"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -55,7 +56,7 @@ const state = {
   links: [], stats: null, filter: "all", sort: "priority", search: "", tag: "",
   tags: [], knownStatus: new Map(), firstLoad: true, settings: null,
   nextCheckIn: null, expanded: new Set(), historyCache: new Map(),
-  userInteracted: false, setupDismissed: false,
+  userInteracted: false, setupDismissed: false, resendReplace: false,
 };
 try { state.setupDismissed = sessionStorage.getItem("llm-setup-later") === "1"; } catch (_) {}
 
@@ -371,11 +372,12 @@ function renderEmailSetup() {
       $("setupStatus").textContent =
         `We sent a 6-digit code to ${s.notification_email}. Enter it to finish.`;
   }
+  $("setupSettingsBtn").classList.toggle("hidden", !!s.email_configured);
   if (!s.email_configured) {
     $("setupStatus").textContent =
-      "Email sending is not configured on the server yet. Set RESEND_API_KEY " +
-      "(recommended) or the SMTP settings in the server environment, then " +
-      "come back here — your Gmail can be saved now and verified after.";
+      "Email sending is not set up yet. Open Settings and add your Resend " +
+      "API key first — then come back here. Your Gmail can be saved now " +
+      "and verified after.";
   }
 }
 function validEmail(value) {
@@ -417,6 +419,11 @@ $("setupLaterBtn").addEventListener("click", () => {
   state.setupDismissed = true;
   try { sessionStorage.setItem("llm-setup-later", "1"); } catch (_) {}
   renderEmailSetup();
+});
+$("setupSettingsBtn").addEventListener("click", async () => {
+  openSheet("settingsBackdrop");
+  try { await loadSettings(); } catch (err) { toast(err.message, "error"); }
+  $("setResendKey").focus();
 });
 $("setupChangeBtn").addEventListener("click", async () => {
   $("settingsBackdrop").classList.remove("hidden");
@@ -479,6 +486,9 @@ function queueRefresh() {
 }
 function connectEvents() {
   if (!("EventSource" in window)) return;
+  // Serverless (Vercel): no long-lived SSE — 5s polling + check-due-now
+  // drive live updates instead, with no reconnect error spam.
+  if (state.settings && state.settings.serverless) return;
   const es = new EventSource("/api/events");
   es.onmessage = (ev) => {
     try {
@@ -644,6 +654,7 @@ const ACTIVITY_ICONS = {
   added: "plus", working: "check", reset: "reset", paused: "pause",
   resumed: "play", edited: "edit", deleted: "trash",
   email_verified: "mail", imported: "upload",
+  resend_key_added: "key", resend_key_removed: "key",
 };
 async function loadActivity() {
   try {
@@ -721,6 +732,60 @@ $("editSaveBtn").addEventListener("click", async () => {
 });
 
 /* ---------------- settings sheet ---------------- */
+function renderResendSettings(s) {
+  $("securityWarning").classList.toggle("hidden", !s.security_warning);
+  const status = $("resendKeyStatus");
+  const form = $("resendKeyForm");
+  const saved = $("resendKeySaved");
+  const fromInput = $("setResendFrom");
+  const fromEnv = s.resend_from_source === "env";
+  if (document.activeElement !== fromInput)
+    fromInput.value = s.resend_from_settings || "";
+  fromInput.disabled = fromEnv;
+  $("saveResendFromBtn").disabled = fromEnv;
+  $("resendFromStatus").textContent = fromEnv
+    ? `Sender is set via the RESEND_FROM server setting (${s.resend_from}) and takes precedence.`
+    : s.resend_from_source === "settings"
+      ? `Emails are sent from ${s.resend_from}.`
+      : `Default sender ${s.resend_from} — it can only email your own Resend account address until you verify a domain in Resend.`;
+
+  if (s.resend_key_status === "env") {
+    state.resendReplace = false;
+    form.classList.add("hidden");
+    saved.classList.remove("hidden");
+    $("resendKeyMasked").textContent = s.resend_key_masked;
+    $("replaceResendKeyBtn").disabled = true;
+    $("removeResendKeyBtn").disabled = true;
+    status.innerHTML =
+      `${icon("check", "ic-green")} Resend connected via server setting ` +
+      `(<code>RESEND_API_KEY</code>). It takes precedence — change it in ` +
+      `your hosting dashboard.`;
+    return;
+  }
+  $("replaceResendKeyBtn").disabled = false;
+  $("removeResendKeyBtn").disabled = false;
+  if (s.resend_key_status === "settings" && !state.resendReplace) {
+    form.classList.add("hidden");
+    saved.classList.remove("hidden");
+    $("resendKeyMasked").textContent = s.resend_key_masked;
+    status.innerHTML =
+      `${icon("check", "ic-green")} Resend connected via website settings` +
+      (s.resend_key_verified === "unverified"
+        ? ` — saved, but it could not be verified yet. Send a test email below to confirm.`
+        : `.`) +
+      (s.resend_key_encrypted ? ` Stored encrypted on your server.` : ``);
+    return;
+  }
+  form.classList.remove("hidden");
+  saved.classList.toggle("hidden", s.resend_key_status !== "settings");
+  if (s.resend_key_status === "settings")
+    $("resendKeyMasked").textContent = s.resend_key_masked;
+  status.innerHTML = s.resend_key_status === "unreadable"
+    ? `${icon("alert", "ic-red")} ${esc(s.resend_key_error)}`
+    : s.resend_key_status === "settings"
+      ? `Paste a new key to replace the saved one.`
+      : `Not connected yet. Paste your Resend API key to enable email alerts.`;
+}
 function renderSettings(s) {
   state.settings = s;
   $("setPausedToggle").checked = !s.monitoring_paused;
@@ -733,11 +798,11 @@ function renderSettings(s) {
     $("setEmail").value = s.notification_email || "";
   $("setEmailEnabled").checked = s.email_enabled;
   $("logoutBtn").classList.toggle("hidden", !s.auth_required);
+  renderResendSettings(s);
   $("providerStatus").innerHTML = s.email_configured
-    ? `${icon("check", "ic-green")} Email sending is configured on the server via <strong>${esc(s.email_provider_label)}</strong>.`
-    : `${icon("alert", "ic-red")} Email sending is not configured on the server yet. ` +
-      `Set <code>RESEND_API_KEY</code> (recommended) or the <code>SMTP_*</code> ` +
-      `variables in the server environment — see the README. Verification and ` +
+    ? `${icon("check", "ic-green")} Email sending is ready via <strong>${esc(s.email_provider_label)}</strong>.`
+    : `${icon("alert", "ic-red")} Email sending is not set up yet. ` +
+      `Add your Resend API key above (recommended) — verification and ` +
       `email alerts cannot be sent until then.`;
   $("emailStatus").innerHTML = !s.notification_email
     ? "No Gmail address saved yet — add yours above so working-link alerts can reach you."
@@ -780,6 +845,57 @@ $("setEmailEnabled").addEventListener("change", async (e) => {
   try {
     renderSettings(await api("/api/settings", { method: "PUT",
       body: JSON.stringify({ email_enabled: e.target.checked }) }));
+  } catch (err) { toast(err.message, "error"); }
+});
+$("saveResendKeyBtn").addEventListener("click", async () => {
+  const input = $("setResendKey");
+  const apiKey = input.value.trim();
+  if (!apiKey) {
+    toast("Paste your Resend API key first — it starts with re_.", "error");
+    input.focus();
+    return;
+  }
+  const btn = $("saveResendKeyBtn");
+  btn.disabled = true;
+  btn.textContent = "Verifying with Resend…";
+  try {
+    const r = await api("/api/settings/resend-key", { method: "POST",
+      body: JSON.stringify({ api_key: apiKey,
+                             from_address: $("setResendFrom").value.trim() }) });
+    input.value = "";
+    state.resendReplace = false;
+    renderSettings(r);
+    toast(r.message, r.verified ? "success" : "info");
+    if (r.verified) confetti();
+  } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
+  btn.innerHTML = `${icon("key")}Save key`;
+});
+$("setResendKey").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("saveResendKeyBtn").click(); }
+});
+$("replaceResendKeyBtn").addEventListener("click", () => {
+  state.resendReplace = true;
+  if (state.settings) renderResendSettings(state.settings);
+  $("setResendKey").focus();
+});
+$("removeResendKeyBtn").addEventListener("click", async () => {
+  if (!confirm("Remove the saved Resend API key? Email alerts will stop " +
+               "until a key is added again.")) return;
+  try {
+    const r = await api("/api/settings/resend-key", { method: "DELETE" });
+    state.resendReplace = false;
+    $("setResendKey").value = "";
+    renderSettings(r);
+    toast(r.message, "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+$("saveResendFromBtn").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/settings/resend-from", { method: "PUT",
+      body: JSON.stringify({ from_address: $("setResendFrom").value.trim() }) });
+    renderSettings(r);
+    toast(r.message, "success");
   } catch (err) { toast(err.message, "error"); }
 });
 $("saveEmailBtn").addEventListener("click", async () => {
@@ -892,13 +1008,35 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+/* ---------------- serverless checking driver ----------------
+   On Vercel there is no background loop: the external cron calls the
+   server every minute, and while this tab is open it also asks the server
+   to run a due-check pass every 30s (and when the tab becomes visible
+   again), so the user-set interval is honoured exactly while watching. */
+let checkDueBusy = false;
+async function driveCheckDue() {
+  if (!state.settings || !state.settings.serverless) return;
+  if (document.visibilityState !== "visible" || checkDueBusy) return;
+  checkDueBusy = true;
+  try {
+    const r = await api("/api/check-due-now", { method: "POST" });
+    if (r.checked > 0) await refresh();
+  } catch (_) { /* polling + external cron cover gaps */ }
+  checkDueBusy = false;
+}
+setInterval(driveCheckDue, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") driveCheckDue();
+});
+
 /* ---------------- boot ---------------- */
 hydrateIcons();
 (async () => {
   try {
     await refresh();
-    connectEvents();
     await loadSettings();
+    connectEvents();
+    driveCheckDue();
   } catch (err) {
     toast("Could not load: " + err.message, "error");
   }

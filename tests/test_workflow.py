@@ -181,6 +181,7 @@ def main() -> int:
         "SMTP_USERNAME": "tester@example.com",
         "SMTP_PASSWORD": "test-only-password",
         "SMTP_FROM": "tester@example.com",
+        "CRON_WINDOW_SECONDS": "0",  # single-pass in the main suite; window loop tested separately
     })
     os.environ.pop("SITE_PASSWORD", None)
 
@@ -747,6 +748,474 @@ def main() -> int:
     wait_for(lambda: len(sink.messages) == sink_before + 1,
              desc="SMTP fallback test email")
 
+    print("== Resend API key saved in website Settings ==")
+    # Fresh Resend stub that also answers the key-verification call
+    # (GET /domains): known-good and sending-only keys pass, others 401.
+    settings_calls: list[dict] = []
+
+    class SettingsResendHandler(BaseHTTPRequestHandler):
+        def _reply(self, code, payload):
+            body = json_lib.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            auth = self.headers.get("Authorization", "")
+            settings_calls.append({"method": "GET", "path": self.path,
+                                   "authorization": auth})
+            if auth == "Bearer re_restricted_sending_key":
+                self._reply(401, {"statusCode": 401, "name": "restricted_api_key",
+                                  "message": "This API key is restricted to only send emails"})
+            elif auth.startswith("Bearer re_") and "bad" not in auth \
+                    and "xx_" not in auth:
+                self._reply(200, {"object": "list", "data": []})
+            else:
+                self._reply(401, {"statusCode": 401, "name": "invalid_api_key",
+                                  "message": "API key is invalid"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length).decode()
+            settings_calls.append({
+                "method": "POST", "path": self.path,
+                "authorization": self.headers.get("Authorization", ""),
+                "body": json_lib.loads(body) if body else {},
+            })
+            self._reply(200, {"id": "stub-email-id"})
+
+        def log_message(self, *args):
+            pass
+
+    stub2 = ThreadingHTTPServer(("127.0.0.1", 0), SettingsResendHandler)
+    threading.Thread(target=stub2.serve_forever, daemon=True).start()
+    stub2_url = f"http://127.0.0.1:{stub2.server_address[1]}"
+    os.environ["RESEND_API_URL"] = stub2_url
+    os.environ.pop("RESEND_API_KEY", None)
+    os.environ.pop("RESEND_FROM", None)
+    os.environ.pop("SESSION_SECRET", None)
+
+    s = client.get("/api/settings").json()
+    check("no Resend key anywhere: source none, SMTP provider, warning on",
+          s["resend_key_source"] == "none" and s["resend_key_status"] == "none"
+          and s["email_provider"] == "smtp" and s["security_warning"] is True)
+    r = client.post("/api/settings/resend-key", json={"api_key": "short"})
+    check("malformed key (too short) rejected", r.status_code == 422, r.text[:120])
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_has spaces in it"})
+    check("malformed key (spaces) rejected", r.status_code == 422)
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_bad_key_1234"})
+    check("key rejected by Resend (401) is not saved",
+          r.status_code == 422
+          and client.get("/api/settings").json()["resend_key_source"] == "none",
+          r.text[:160])
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "xx_not_a_resend_key"})
+    check("non-re_ key rejected by verification", r.status_code == 422)
+
+    settings_key = "re_settings_key_ab12"
+    r = client.post("/api/settings/resend-key", json={"api_key": settings_key})
+    check("save Resend key in Settings: verified + masked only",
+          r.status_code == 200 and r.json()["verified"] is True
+          and r.json()["resend_key_source"] == "settings"
+          and r.json()["resend_key_masked"] == "re_" + "•" * 8 + "ab12"
+          and r.json()["email_provider"] == "resend", r.text[:200])
+    check("full saved key absent from save response + settings response",
+          settings_key not in r.text
+          and settings_key not in client.get("/api/settings").text)
+    raw = state.db.query_one(
+        "SELECT value FROM settings WHERE key='resend_api_key'")["value"]
+    check("no server secret: key stored plain-prefixed (warning shown)",
+          raw == "plain:v1:" + settings_key)
+
+    # Test email + verification + working alert all use the settings key.
+    settings_calls.clear()
+    r = client.post("/api/settings/email/test")
+    check("test email uses settings-saved key immediately",
+          r.status_code == 200 and settings_calls[-1]["method"] == "POST"
+          and settings_calls[-1]["authorization"] == f"Bearer {settings_key}",
+          r.text[:160])
+    r = client.post("/api/settings/email/send-verification")
+    m = re.search(r"Verification code: (\d{6})",
+                  settings_calls[-1]["body"].get("text", ""))
+    check("verification email uses settings-saved key",
+          r.status_code == 200 and bool(m)
+          and settings_calls[-1]["authorization"] == f"Bearer {settings_key}")
+    r = client.post("/api/settings/email/verify", json={"code": m.group(1)})
+    check("verify Gmail with settings-key email",
+          r.status_code == 200 and r.json()["email_setup_state"] == "verified")
+    r = client.post("/api/links", json={"title": "Settings Key Alert",
+                                        "url": target.url("/dead-settings-key")})
+    sk_link = r.json()["id"]
+    client.post(f"/api/links/{sk_link}/check-now")  # 404 first
+    posts_before = len([c for c in settings_calls if c["method"] == "POST"])
+    client.patch(f"/api/links/{sk_link}",
+                 json={"url": target.url("/ok") + "?settings-key=1"})
+    client.post(f"/api/links/{sk_link}/check-now")
+    wait_for(lambda: len([c for c in settings_calls
+                          if c["method"] == "POST"]) == posts_before + 1,
+             desc="working alert via settings key")
+    alert = [c for c in settings_calls if c["method"] == "POST"][-1]
+    check("working alert via settings key to configured Gmail, once",
+          alert["authorization"] == f"Bearer {settings_key}"
+          and alert["body"]["to"] == ["samir-test@gmail.com"]
+          and alert["body"]["subject"] == "Your Link Is Now Working!")
+    for _ in range(3):
+        client.post("/api/internal/process-outbox", headers=cron)
+    time.sleep(0.3)
+    check("no duplicate alert via settings key",
+          len([c for c in settings_calls if c["method"] == "POST"])
+          == posts_before + 1)
+
+    check("saved key absent from export + activity responses",
+          settings_key not in client.get("/api/export.json").text
+          and settings_key not in client.get("/api/activity").text)
+    events = [a["event"] for a in client.get("/api/activity").json()["activity"]]
+    check("activity records resend_key_added without key material",
+          "resend_key_added" in events)
+
+    # Sender address in Settings + env precedence.
+    r = client.put("/api/settings/resend-from",
+                   json={"from_address": "not an address"})
+    check("invalid sender rejected", r.status_code == 422)
+    r = client.put("/api/settings/resend-from",
+                   json={"from_address": "Alerts <alerts@example.com>"})
+    check("sender saved in Settings",
+          r.status_code == 200
+          and r.json()["resend_from"] == "Alerts <alerts@example.com>"
+          and r.json()["resend_from_source"] == "settings")
+    client.post("/api/settings/email/test")
+    check("test email uses Settings sender",
+          settings_calls[-1]["body"]["from"] == "Alerts <alerts@example.com>")
+    os.environ["RESEND_FROM"] = "Env <env@example.com>"
+    s = client.get("/api/settings").json()
+    check("RESEND_FROM env takes precedence over Settings sender",
+          s["resend_from"] == "Env <env@example.com>"
+          and s["resend_from_source"] == "env")
+    r = client.put("/api/settings/resend-from",
+                   json={"from_address": "Other <other@example.com>"})
+    check("saving sender blocked while env sender set", r.status_code == 409)
+    os.environ.pop("RESEND_FROM", None)
+    r = client.put("/api/settings/resend-from", json={"from_address": ""})
+    check("sender cleared back to default",
+          r.json()["resend_from_source"] == "default")
+
+    # Env key takes precedence over the settings-saved key.
+    os.environ["RESEND_API_KEY"] = "re_env_key_zz99"
+    s = client.get("/api/settings").json()
+    check("env key takes precedence (source env, masked env key)",
+          s["resend_key_source"] == "env" and s["resend_key_status"] == "env"
+          and s["resend_key_masked"] == "re_" + "•" * 8 + "zz99"
+          and "re_env_key_zz99" not in json_lib.dumps(s))
+    client.post("/api/settings/email/test")
+    check("sending uses env key while set",
+          settings_calls[-1]["authorization"] == "Bearer re_env_key_zz99")
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_another_key_5678"})
+    check("saving key blocked while env key set", r.status_code == 409)
+    os.environ.pop("RESEND_API_KEY", None)
+    check("settings key active again after env key removed",
+          client.get("/api/settings").json()["resend_key_source"] == "settings")
+
+    # Encrypted at rest when a server secret exists.
+    os.environ["SESSION_SECRET"] = "test-session-secret-a"
+    enc_key = "re_encrypted_key_cd34"
+    r = client.post("/api/settings/resend-key", json={"api_key": enc_key})
+    raw = state.db.query_one(
+        "SELECT value FROM settings WHERE key='resend_api_key'")["value"]
+    check("key encrypted at rest with SESSION_SECRET (no plaintext in DB)",
+          r.status_code == 200 and r.json()["encrypted"] is True
+          and raw.startswith("enc:v1:") and enc_key not in raw
+          and r.json()["resend_key_masked"] == "re_" + "•" * 8 + "cd34")
+    client.post("/api/settings/email/test")
+    check("encrypted key decrypts for sending",
+          settings_calls[-1]["authorization"] == f"Bearer {enc_key}")
+
+    # Secret changed -> unreadable, graceful fallback, re-entry fixes it.
+    os.environ["SESSION_SECRET"] = "test-session-secret-b"
+    s = client.get("/api/settings").json()
+    check("decryption failure: unreadable status, SMTP fallback, no crash",
+          s["resend_key_status"] == "unreadable"
+          and s["resend_key_source"] == "none"
+          and s["email_provider"] == "smtp"
+          and "Paste the key again" in s["resend_key_error"])
+    sink_before = len(sink.messages)
+    r = client.post("/api/settings/email/test")
+    check("test email falls back to SMTP while key unreadable",
+          r.status_code == 200 and r.json()["provider"] == "smtp")
+    wait_for(lambda: len(sink.messages) == sink_before + 1,
+             desc="SMTP fallback while key unreadable")
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_reentered_key_ef56"})
+    check("re-entering key after secret change reconnects Resend",
+          r.status_code == 200
+          and r.json()["resend_key_source"] == "settings"
+          and r.json()["resend_key_masked"] == "re_" + "•" * 8 + "ef56")
+    os.environ.pop("SESSION_SECRET", None)
+
+    # Sending-only (restricted) key is accepted as valid.
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_restricted_sending_key"})
+    check("sending-only Resend key accepted",
+          r.status_code == 200 and r.json()["verified"] is True, r.text[:160])
+
+    # Unreachable Resend during save: saved unverified, works after.
+    os.environ["RESEND_API_URL"] = "http://127.0.0.1:9"  # closed port
+    r = client.post("/api/settings/resend-key",
+                    json={"api_key": "re_offline_key_gh78"})
+    check("unreachable verification saves key as unverified",
+          r.status_code == 200 and r.json()["verified"] is False
+          and "could not be reached" in r.json()["message"]
+          and r.json()["resend_key_verified"] == "unverified", r.text[:200])
+    os.environ["RESEND_API_URL"] = stub2_url
+    client.post("/api/settings/email/test")
+    check("unverified-saved key sends once Resend reachable",
+          settings_calls[-1]["authorization"] == "Bearer re_offline_key_gh78")
+
+    # Remove key -> provider falls back to SMTP.
+    r = client.delete("/api/settings/resend-key")
+    check("remove key: source none, SMTP fallback",
+          r.status_code == 200 and r.json()["resend_key_source"] == "none"
+          and r.json()["email_provider"] == "smtp")
+    events = [a["event"] for a in client.get("/api/activity").json()["activity"]]
+    check("activity records resend_key_removed", "resend_key_removed" in events)
+    sink_before = len(sink.messages)
+    r = client.post("/api/settings/email/test")
+    check("test email via SMTP after key removal",
+          r.status_code == 200 and r.json()["provider"] == "smtp")
+    wait_for(lambda: len(sink.messages) == sink_before + 1,
+             desc="SMTP test email after key removal")
+    os.environ.pop("RESEND_API_URL", None)
+    stub2.shutdown()
+
+    print("== Vercel serverless mode ==")
+    from app import main as main_mod
+    from app.db import translate
+    check("dialect translation: placeholders",
+          translate("SELECT * FROM links WHERE id=?", "postgres")
+          == "SELECT * FROM links WHERE id=%s")
+    check("dialect translation: INSERT OR IGNORE -> ON CONFLICT DO NOTHING",
+          translate("INSERT OR IGNORE INTO outbox(a) VALUES(?)", "postgres")
+          == "INSERT INTO outbox(a) VALUES(%s) ON CONFLICT DO NOTHING")
+    check("dialect translation: excluded -> EXCLUDED",
+          "EXCLUDED.value" in translate(
+              "INSERT INTO settings(key,value) VALUES(?,?) "
+              "ON CONFLICT(key) DO UPDATE SET value=excluded.value", "postgres"))
+    check("dialect translation: sqlite unchanged",
+          translate("INSERT OR IGNORE INTO outbox(a) VALUES(?)", "sqlite")
+          == "INSERT OR IGNORE INTO outbox(a) VALUES(?)")
+    import json as _json
+    vercel_cfg = _json.loads((ROOT / "vercel.json").read_text())
+    check("vercel.json: maxDuration 60, static includeFiles, daily safety cron",
+          vercel_cfg["functions"]["api/index.py"]["maxDuration"] == 60
+          and vercel_cfg["functions"]["api/index.py"]["includeFiles"] == "app/static/**"
+          and vercel_cfg["crons"][0]["path"] == "/api/internal/check-due"
+          and vercel_cfg["crons"][0]["schedule"] == "0 0 * * *")
+    sys.path.insert(0, str(ROOT / "api"))
+    import index as vercel_entry
+    check("api/index.py exposes the FastAPI app", vercel_entry.app is not None)
+
+    os.environ["SERVERLESS_MODE"] = "true"
+    os.environ["CRON_WINDOW_SECONDS"] = "8"
+    app2 = create_app(db_path=os.path.join(tmp, "serverless.db"),
+                      start_scheduler=True)
+    state2 = app2.state.monitor
+    check("serverless mode detected", state2.serverless is True)
+    sent2: list[dict] = []
+    state2.email_sender = lambda to, subject, body, html=None: sent2.append(
+        {"to": to, "subject": subject, "body": body})
+    state2.push_sender = lambda sub, payload, key, subject: None
+    with TestClient(app2) as client2:
+        check("background loops NOT started in serverless mode",
+              len(state2.tasks) == 0)
+        check("settings reports serverless", client2.get("/api/settings").json()["serverless"] is True)
+        check("SSE returns 204 in serverless (polling fallback, no hang)",
+              client2.get("/api/events").status_code == 204)
+        # Verified Gmail + short interval (direct setting; API floor is 30s).
+        client2.post("/api/settings/email", json={"email": "samir-test@gmail.com"})
+        main_mod.set_setting(state2, "email_verified", "true")
+        main_mod.set_setting(state2, "interval_seconds", "3")
+        target.flaky_status = 404
+        r = client2.post("/api/links", json={"title": "Window Link",
+                                             "url": target.url("/flaky") + "?window=1"})
+        window_id = r.json()["id"]
+        client2.post(f"/api/links/{window_id}/check-now")  # 404, last_checked=now
+        hits_before = target.hits["/flaky"]
+        # Link becomes working ~1.5s into the cron invocation; it is due
+        # again 3s after the first check, inside the 8s window.
+        threading.Timer(1.5, lambda: setattr(target, "flaky_status", 200)).start()
+        started = time.time()
+        r = client2.post("/api/internal/check-due", headers=cron)
+        elapsed = time.time() - started
+        body = r.json()
+        check("window loop waited for due time, checked, alerted in one invocation",
+              r.status_code == 200 and body["checked"] == 1
+              and body["became_working"] == 1 and body["emails_sent"] == 1
+              and elapsed >= 2.0, f"{body} elapsed={elapsed:.1f}")
+        check("window alert email sent exactly once to Gmail",
+              len(sent2) == 1 and sent2[0]["to"] == "samir-test@gmail.com"
+              and sent2[0]["subject"] == "Your Link Is Now Working!")
+        check("link working after window check, hit once in window",
+              client2.get("/api/links").json()["links"][0]["status"] == "working"
+              and target.hits["/flaky"] == hits_before + 1)
+        check("next_due_in_seconds null when nothing left to check",
+              body["next_due_in_seconds"] is None)
+        # Vercel Cron style: GET + Bearer. Wrong secret rejected.
+        check("GET cron with wrong Bearer secret -> 401",
+              client2.get("/api/internal/check-due",
+                          headers={"Authorization": "Bearer wrong"}).status_code == 401)
+        r = client2.get("/api/internal/check-due",
+                        headers={"Authorization": "Bearer test-cron-secret"})
+        check("GET cron with Bearer secret works, working link skipped",
+              r.status_code == 200 and r.json()["checked"] == 0, r.text[:160])
+        r = client2.post("/api/check-due-now")
+        check("check-due-now works (dashboard driver)",
+              r.status_code == 200 and r.json()["checked"] == 0)
+
+        # Overlap claims: a second app instance on the same DB simulates a
+        # second serverless invocation.
+        app2b = create_app(db_path=os.path.join(tmp, "serverless.db"),
+                           start_scheduler=False)
+        state2b = app2b.state.monitor
+        state2b.email_sender = state2.email_sender
+        r = client2.post("/api/links", json={"title": "Claim Link",
+                                             "url": target.url("/dead-claim")})
+        claim_id = r.json()["id"]
+        hits_before = target.hits.get("/dead-claim", 0)
+
+        async def two_invocations_check():
+            return await asyncio.gather(
+                main_mod.perform_check(state2, claim_id),
+                main_mod.perform_check(state2b, claim_id))
+        results = asyncio.run(two_invocations_check())
+        check("overlapping invocations check a link only once (claim)",
+              sum(1 for x in results if isinstance(x, dict)) == 1
+              and target.hits.get("/dead-claim", 0) == hits_before + 1,
+              str(results)[:160])
+        # Future claim blocks; expired claim allows.
+        from datetime import datetime, timedelta, timezone
+        future = (datetime.now(timezone.utc) + timedelta(seconds=60)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        state2.db.execute("UPDATE links SET checking_until=? WHERE id=?",
+                          (future, claim_id))
+        hits_before = target.hits["/dead-claim"]
+        check("future checking_until claim blocks perform_check",
+              asyncio.run(main_mod.perform_check(state2, claim_id)) is None
+              and target.hits["/dead-claim"] == hits_before)
+        state2.db.execute("UPDATE links SET checking_until=NULL WHERE id=?",
+                          (claim_id,))
+
+        # Outbox claim: overlapping flushers send once.
+        now_iso = (datetime.now(timezone.utc) - timedelta(seconds=120)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        state2.db.execute(
+            """INSERT INTO outbox(link_id, kind, dedupe_key, payload_json,
+               next_attempt_at, created_at) VALUES(NULL, 'email', 'claim-test',
+               ?, ?, ?)""",
+            (json_lib.dumps({"to": "samir-test@gmail.com",
+                             "subject": "Claim test", "body": "hi"}),
+             now_iso, now_iso))
+        state2.db.execute(
+            "UPDATE outbox SET claimed_until=? WHERE dedupe_key='claim-test'",
+            (future,))
+        sent_before = len(sent2)
+        out = asyncio.run(main_mod.process_outbox(state2))
+        check("future claimed_until blocks outbox send",
+              out["sent"] == 0 and len(sent2) == sent_before)
+        state2.db.execute(
+            "UPDATE outbox SET claimed_until=NULL WHERE dedupe_key='claim-test'")
+
+        async def two_invocations_flush():
+            return await asyncio.gather(main_mod.process_outbox(state2),
+                                        main_mod.process_outbox(state2b))
+        outs = asyncio.run(two_invocations_flush())
+        check("overlapping invocations send outbox row only once (claim)",
+              sum(o["sent"] for o in outs) == 1
+              and len(sent2) == sent_before + 1, str(outs))
+
+    # check-due-now respects site-password auth.
+    os.environ["SITE_PASSWORD"] = "test-site-password"
+    app3 = create_app(db_path=os.path.join(tmp, "serverless-auth.db"),
+                      start_scheduler=False)
+    client3 = TestClient(app3)
+    check("check-due-now requires login when password set",
+          client3.post("/api/check-due-now").status_code == 401)
+    client3.post("/api/login", json={"password": "test-site-password"})
+    check("check-due-now works after login",
+          client3.post("/api/check-due-now").status_code == 200)
+    os.environ.pop("SITE_PASSWORD", None)
+    os.environ.pop("SERVERLESS_MODE", None)
+    os.environ["CRON_WINDOW_SECONDS"] = "0"
+
+    print("== Postgres (Neon) dialect ==")
+    try:
+        import pgserver
+    except ImportError:
+        pgserver = None
+    if pgserver is None:
+        print("  SKIP  pgserver not installed; live Postgres untested here "
+              "(dialect translation unit checks above still ran)")
+    else:
+        pg = pgserver.get_server(os.path.join(tmp, "pgdata"))
+        try:
+            pg_uri = pg.get_uri()
+            os.environ["SERVERLESS_MODE"] = "true"
+            app_pg = create_app(database_url=pg_uri, start_scheduler=False)
+            state_pg = app_pg.state.monitor
+            check("Postgres dialect selected via DATABASE_URL",
+                  state_pg.db.dialect == "postgres")
+            sent_pg: list[dict] = []
+            state_pg.email_sender = lambda to, subject, body, html=None: \
+                sent_pg.append({"to": to, "subject": subject})
+            state_pg.push_sender = lambda sub, payload, key, subject: None
+            client_pg = TestClient(app_pg)
+            client_pg.post("/api/settings/email",
+                           json={"email": "samir-test@gmail.com"})
+            main_mod.set_setting(state_pg, "email_verified", "true")
+            r = client_pg.post("/api/links", json={
+                "title": "PG Link", "url": target.url("/ok") + "?pg=1",
+                "tags": "pg, test", "note": "postgres"})
+            check("Postgres insert returns id", r.status_code in (200, 201)
+                  and isinstance(r.json()["id"], int), r.text[:160])
+            pg_id = r.json()["id"]
+            r = client_pg.post("/api/links", json={"url": target.url("/ok") + "?pg=1"})
+            check("Postgres duplicate detection", r.status_code == 409)
+            client_pg.post(f"/api/links/{pg_id}/check-now")
+            link = client_pg.get("/api/links").json()["links"][0]
+            check("Postgres working transition + history + stats",
+                  link["status"] == "working" and bool(link["first_working_at"])
+                  and client_pg.get(f"/api/links/{pg_id}/history").json()["summary"]["total_checks"] >= 1
+                  and client_pg.get("/api/stats").json()["working"] == 1)
+            check("Postgres working alert emailed once",
+                  len(sent_pg) == 1
+                  and sent_pg[0]["subject"] == "Your Link Is Now Working!")
+            # Resend settings key stored in Postgres (unverified save path).
+            os.environ["RESEND_API_URL"] = "http://127.0.0.1:9"
+            r = client_pg.post("/api/settings/resend-key",
+                               json={"api_key": "re_pg_settings_key_wxyz"})
+            check("Resend key saved in Postgres, masked only",
+                  r.status_code == 200
+                  and r.json()["resend_key_masked"] == "re_" + "•" * 8 + "wxyz"
+                  and "re_pg_settings_key_wxyz" not in r.text)
+            os.environ.pop("RESEND_API_URL", None)
+            r = client_pg.post("/api/links/bulk", json={
+                "text": "Bulk PG | " + target.url("/dead-pg-bulk")})
+            check("Postgres bulk add + export + activity",
+                  r.json()["added_count"] == 1
+                  and len(client_pg.get("/api/export.json").json()["links"]) == 2
+                  and "re_pg_settings_key_wxyz"
+                  not in client_pg.get("/api/export.json").text
+                  and len(client_pg.get("/api/activity").json()["activity"]) >= 2)
+            # Schema creation/migration is idempotent on a second boot.
+            app_pg2 = create_app(database_url=pg_uri, start_scheduler=False)
+            check("Postgres second boot: schema idempotent, data intact",
+                  len(TestClient(app_pg2).get("/api/links").json()["links"]) == 2)
+            os.environ.pop("SERVERLESS_MODE", None)
+        finally:
+            pg.cleanup()
 
     print(f"\nALL {len(PASSED)} CHECKS PASSED")
     return 0
