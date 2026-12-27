@@ -73,11 +73,16 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      err.textContent = data.detail || "Login failed.";
+      const detail = data.detail;
+      err.textContent = (detail && typeof detail === "object" ? detail.message : detail)
+        || "Wrong password. Check it and try again.";
+      const pw = document.getElementById("password");
+      pw.select();
+      pw.focus();
       return;
     }
     location.href = "/";
-  } catch (_) { err.textContent = "Could not reach the server."; }
+  } catch (_) { err.textContent = "Could not reach the server. Check your connection and try again."; }
 });
 </script>
 </body>

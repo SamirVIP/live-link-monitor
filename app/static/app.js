@@ -71,7 +71,7 @@ function toast(msg, kind = "info") {
   el.innerHTML = `${icon(iconName, kind === "success" ? "ic-green" : kind === "error" ? "ic-red" : "")}<span>${esc(msg)}</span>`;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 4600);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
 }
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -81,7 +81,16 @@ async function api(path, options = {}) {
   let data = {};
   try { data = await res.json(); } catch (_) {}
   if (res.status === 401) { location.href = "/login"; throw new Error("Login required"); }
-  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  if (!res.ok) {
+    // Structured errors carry a code the UI uses to jump to the right
+    // setup step instead of leaving the user at a dead-end toast.
+    const detail = data.detail;
+    const err = new Error(
+      (detail && typeof detail === "object" ? detail.message : detail)
+      || `Request failed (${res.status})`);
+    if (detail && typeof detail === "object") err.code = detail.code;
+    throw err;
+  }
   return data;
 }
 
@@ -312,9 +321,21 @@ function cardHtml(link) {
 }
 function renderLinks() {
   $("cards").innerHTML = state.links.map(cardHtml).join("");
-  $("empty").classList.toggle("hidden", state.links.length > 0);
+  const empty = state.links.length === 0;
+  $("empty").classList.toggle("hidden", !empty);
+  if (empty) {
+    const filtering = state.search || state.tag || state.filter !== "all";
+    const total = state.stats ? state.stats.total : 0;
+    $("emptyTitle").textContent = filtering && total > 0
+      ? "No links match" : "No links here yet";
+    $("emptyText").textContent = filtering && total > 0
+      ? "Nothing matches this search or filter. Clear the search or pick All to see every link."
+      : "Paste a link in the box above and tap Add link. The server checks it automatically — even when this page is closed — and alerts you the moment it turns WORKING.";
+    $("emptyAddBtn").classList.toggle("hidden", !!(filtering && total > 0));
+  }
   renderTagBar();
 }
+$("emptyAddBtn").addEventListener("click", () => highlightField($("addUrl")));
 function renderTagBar() {
   const bar = $("tagBar");
   if (!state.tags.length) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
@@ -336,12 +357,101 @@ $("cards").addEventListener("click", (e) => {
   if (chip) { state.tag = chip.dataset.tag; refresh().catch(() => {}); }
 });
 
-/* ---------------- Gmail setup card + settings sync ---------------- */
+/* ---------------- guided email setup (dashboard + Settings) ----------------
+   One state machine, driven by the server's setup_step:
+   resend_key -> gmail -> verify -> done. Only the current step needs
+   action; locked steps say in one line what to do first. Errors jump the
+   user to the right field (scroll + focus + highlight), never a dead end. */
+const SETUP_STEPS = [
+  { id: "resend_key", label: "Add Resend API key", icon: "key",
+    lockedHint: "First add your Resend API key (Step 1)." },
+  { id: "gmail", label: "Enter your Gmail", icon: "mail",
+    lockedHint: "Then enter your Gmail (Step 2)." },
+  { id: "verify", label: "Enter verification code", icon: "shield",
+    lockedHint: "We email a 6-digit code to verify your Gmail (Step 3)." },
+  { id: "done", label: "Send test email", icon: "check",
+    lockedHint: "Finish verification, then send a test email (Step 4)." },
+];
+function setupStepStates(s) {
+  const done = {
+    resend_key: !!s.email_configured,
+    gmail: !!s.notification_email,
+    verify: !!s.email_verified,
+    done: !!s.email_verified,
+  };
+  const current = s.setup_step || "resend_key";
+  return SETUP_STEPS.map((step) => ({
+    ...step,
+    state: done[step.id] && step.id !== current ? "done"
+      : step.id === current ? (current === "done" ? "done" : "current")
+      : "locked",
+  }));
+}
+function renderSteps(el, s) {
+  if (!el || !s) return;
+  el.innerHTML = setupStepStates(s).map((step, i) => `
+    <li class="step step-${step.state}" aria-current="${step.state === "current" ? "step" : "false"}">
+      <span class="step-badge">${step.state === "done" ? icon("check", "ic-sm")
+        : step.state === "locked" ? icon("shield", "ic-sm") : String(i + 1)}</span>
+      <span class="step-text"><strong>${esc(step.label)}</strong>
+      ${step.state === "locked" ? `<small>${esc(step.lockedHint)}</small>`
+        : step.state === "current" ? `<small>Do this now</small>`
+        : `<small>Done</small>`}</span>
+    </li>`).join("");
+}
+function highlightField(el) {
+  if (!el) return;
+  el.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+  el.classList.remove("field-highlight");
+  void el.offsetWidth; // restart the animation
+  el.classList.add("field-highlight");
+  setTimeout(() => el.focus({ preventScroll: true }), reducedMotion ? 0 : 350);
+  setTimeout(() => el.classList.remove("field-highlight"), 2600);
+}
+/* Jump to the field that fixes a structured setup error. */
+function jumpToSetupStep(code, inSettings) {
+  if (code === "email_not_configured") {
+    if (inSettings) highlightField($("setResendKey"));
+    else {
+      state.setupDismissed = false;
+      renderEmailSetup();
+      highlightField($("setupResendKey"));
+    }
+  } else if (code === "gmail_missing" || code === "invalid_email") {
+    highlightField(inSettings ? $("setEmail") : $("setupEmail"));
+  } else if (code === "gmail_not_verified" || code === "bad_code") {
+    highlightField(inSettings ? $("verifyCode") : $("setupCode"));
+  }
+}
+let resendCooldownUntil = 0;
+function startResendCooldown() {
+  resendCooldownUntil = Date.now() + 30000;
+  tickResendCooldown();
+}
+function tickResendCooldown() {
+  const left = Math.ceil((resendCooldownUntil - Date.now()) / 1000);
+  for (const id of ["setupResendCodeBtn", "resendCodeBtn"]) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.disabled = left > 0;
+    btn.querySelector("span:last-child").textContent =
+      left > 0 ? `Resend code (${left}s)` : "Resend code";
+  }
+  if (left > 0) setTimeout(tickResendCooldown, 500);
+}
+function renderDbBanner(s) {
+  const temporary = s && s.database_persistent === false;
+  $("dbBanner").classList.toggle("hidden", !temporary);
+  $("dbBannerSettings").classList.toggle("hidden", !temporary);
+}
 function renderEmailSetup() {
   const s = state.settings;
   const card = $("emailSetupCard");
+  renderDbBanner(s);
   if (!s) { card.classList.add("hidden"); return; }
-  const verified = s.email_setup_state === "verified";
+  renderSteps($("setupSteps"), s);
+  renderSteps($("settingsSteps"), s);
+  const verified = s.setup_step === "done";
   if (verified) {
     card.classList.remove("hidden");
     $("setupForm").classList.add("hidden");
@@ -361,80 +471,124 @@ function renderEmailSetup() {
   $("setupLaterBtn").classList.remove("hidden");
   $("setupTitle").textContent = "Get notified on Gmail";
   $("setupText").innerHTML =
-    `Tell us your Gmail address. The moment any monitored link turns
-     <strong class="green">WORKING</strong>, we send the alert email straight
-     to that Gmail — even when this page is closed.`;
+    `Four quick steps. The moment any monitored link turns
+     <strong class="green">WORKING</strong>, we email that Gmail — even
+     when this page is closed.`;
+  // Step 1 panel only while the key is the missing piece.
+  $("setupResendPanel").classList.toggle("hidden", s.setup_step !== "resend_key");
   if (s.notification_email && document.activeElement !== $("setupEmail"))
     $("setupEmail").value = s.notification_email;
-  if (s.email_setup_state === "pending_verification") {
-    $("setupCodeRow").classList.remove("hidden");
-    if (!$("setupStatus").textContent)
-      $("setupStatus").textContent =
-        `We sent a 6-digit code to ${s.notification_email}. Enter it to finish.`;
+  // Step 2 button: one tap saves + sends the code once the key exists.
+  $("setupSendLabel").textContent = s.email_configured
+    ? (s.notification_email ? "Save Gmail & send code" : "Save Gmail & send code")
+    : "Save Gmail";
+  const hint = $("setupGmailHint");
+  if (!s.email_configured && s.notification_email) {
+    hint.textContent = "Your Gmail is saved. Add your Resend API key in Step 1 above, then we can email your verification code.";
+    hint.classList.remove("hidden");
+  } else if (!s.email_configured) {
+    hint.textContent = "You can save your Gmail now, but the verification code can only be emailed after Step 1.";
+    hint.classList.remove("hidden");
+  } else {
+    hint.classList.add("hidden");
   }
-  $("setupSettingsBtn").classList.toggle("hidden", !!s.email_configured);
-  if (!s.email_configured) {
+  // Step 3 appears only after a code was actually sent.
+  $("setupCodeRow").classList.toggle("hidden", !s.verification_code_sent);
+  if (s.verification_code_sent && !$("setupStatus").dataset.sticky) {
     $("setupStatus").textContent =
-      "Email sending is not set up yet. Open Settings and add your Resend " +
-      "API key first — then come back here. Your Gmail can be saved now " +
-      "and verified after.";
+      `We emailed a 6-digit code to ${s.notification_email}. Enter it above.`;
+  } else if (s.setup_step === "verify" && !s.verification_code_sent) {
+    $("setupStatus").textContent =
+      "Tap Save Gmail & send code and we will email your 6-digit code.";
+  } else if (s.setup_step === "resend_key") {
+    $("setupStatus").textContent = "";
   }
 }
 function validEmail(value) {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value.trim());
 }
-async function sendVerificationFlow(emailInput, statusEl) {
+/* Shared by dashboard + Settings: save Gmail, and when email sending is
+   configured immediately send the verification code in the same flow. */
+async function saveGmailAndMaybeSendCode(emailInput, statusEl, inSettings) {
   const email = emailInput.value.trim();
   if (!validEmail(email)) {
     statusEl.textContent = "Enter a valid Gmail address, like yourname@gmail.com.";
-    emailInput.focus();
-    return false;
+    highlightField(emailInput);
+    return;
   }
-  await api("/api/settings/email", { method: "POST", body: JSON.stringify({ email }) });
+  const saved = await api("/api/settings/email", {
+    method: "POST", body: JSON.stringify({ email }) });
+  renderSettings(saved);
+  if (!saved.email_configured) {
+    statusEl.textContent =
+      "Gmail saved. Now do Step 1: add your Resend API key so we can email your verification code.";
+    jumpToSetupStep("email_not_configured", inSettings);
+    return;
+  }
   const r = await api("/api/settings/email/send-verification", { method: "POST" });
+  startResendCooldown();
+  statusEl.dataset.sticky = "1";
   statusEl.textContent = r.message + " Enter the 6-digit code from that email.";
-  return true;
+  await loadSettings();
+  highlightField(inSettings ? $("verifyCode") : $("setupCode"));
 }
+async function resendVerificationCode(statusEl, inSettings) {
+  try {
+    const r = await api("/api/settings/email/send-verification", { method: "POST" });
+    startResendCooldown();
+    statusEl.dataset.sticky = "1";
+    statusEl.textContent = r.message + " Enter the newest 6-digit code.";
+    await loadSettings();
+  } catch (err) {
+    statusEl.textContent = err.message;
+    jumpToSetupStep(err.code, inSettings);
+  }
+}
+$("setupSaveKeyBtn").addEventListener("click", () =>
+  saveResendKeyFrom($("setupResendKey"), $("setupSaveKeyBtn"), false));
+$("setupResendKey").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("setupSaveKeyBtn").click(); }
+});
 $("setupSendBtn").addEventListener("click", async () => {
   const btn = $("setupSendBtn");
   btn.disabled = true;
   try {
-    if (await sendVerificationFlow($("setupEmail"), $("setupStatus"))) {
-      $("setupCodeRow").classList.remove("hidden");
-      $("setupCode").focus();
-    }
-    await loadSettings();
-  } catch (err) { $("setupStatus").textContent = err.message; }
+    await saveGmailAndMaybeSendCode($("setupEmail"), $("setupStatus"), false);
+  } catch (err) {
+    $("setupStatus").textContent = err.message;
+    jumpToSetupStep(err.code, false);
+  }
   btn.disabled = false;
 });
 $("setupVerifyBtn").addEventListener("click", async () => {
   try {
     renderSettings(await api("/api/settings/email/verify", { method: "POST",
       body: JSON.stringify({ code: $("setupCode").value }) }));
+    delete $("setupStatus").dataset.sticky;
     toast("Gmail verified — working-link alerts will be emailed to you.", "success");
     confetti(); chime();
-  } catch (err) { $("setupStatus").textContent = err.message; }
+  } catch (err) {
+    $("setupStatus").textContent = err.message;
+    jumpToSetupStep(err.code, false);
+  }
 });
+$("setupResendCodeBtn").addEventListener("click", () =>
+  resendVerificationCode($("setupStatus"), false));
 $("setupLaterBtn").addEventListener("click", () => {
   state.setupDismissed = true;
   try { sessionStorage.setItem("llm-setup-later", "1"); } catch (_) {}
   renderEmailSetup();
 });
-$("setupSettingsBtn").addEventListener("click", async () => {
+$("setupChangeBtn").addEventListener("click", async () => {
   openSheet("settingsBackdrop");
   try { await loadSettings(); } catch (err) { toast(err.message, "error"); }
-  $("setResendKey").focus();
-});
-$("setupChangeBtn").addEventListener("click", async () => {
-  $("settingsBackdrop").classList.remove("hidden");
-  try { await loadSettings(); } catch (err) { toast(err.message, "error"); }
-  $("setEmail").focus();
+  highlightField($("setEmail"));
 });
 $("setupTestBtn").addEventListener("click", async () => {
   try {
     const r = await api("/api/settings/email/test", { method: "POST" });
     toast(r.message, "success");
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); jumpToSetupStep(err.code, false); }
 });
 
 /* ---------------- notifications (page open) ---------------- */
@@ -511,12 +665,24 @@ setInterval(() => { refresh().catch(() => {}); }, 5000);
 $("addForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("addBtn");
+  let url = $("addUrl").value.trim();
+  if (!url) {
+    toast("Paste a link first, like https://example.com/page", "error");
+    highlightField($("addUrl"));
+    return;
+  }
+  if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+  try { new URL(url); } catch (_) {
+    toast("That does not look like a link. Check it and try again.", "error");
+    highlightField($("addUrl"));
+    return;
+  }
   btn.disabled = true;
   try {
     await api("/api/links", {
       method: "POST",
       body: JSON.stringify({
-        title: $("addTitle").value, url: $("addUrl").value,
+        title: $("addTitle").value, url,
         tags: $("addTags").value, note: $("addNote").value,
       }),
     });
@@ -524,7 +690,7 @@ $("addForm").addEventListener("submit", async (e) => {
     $("addTags").value = ""; $("addNote").value = "";
     toast("Link added — first check starting…", "success");
     await refresh();
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); highlightField($("addUrl")); }
   btn.disabled = false;
 });
 
@@ -805,10 +971,25 @@ function renderSettings(s) {
       `Add your Resend API key above (recommended) — verification and ` +
       `email alerts cannot be sent until then.`;
   $("emailStatus").innerHTML = !s.notification_email
-    ? "No Gmail address saved yet — add yours above so working-link alerts can reach you."
+    ? "Step 2: enter your Gmail above so working-link alerts can reach you."
     : s.email_verified
       ? `${icon("check", "ic-green")} ${esc(s.notification_email)} is verified. Working-link alerts go to this Gmail.`
-      : `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved but NOT verified yet — alerts stay off until you enter the code.`;
+      : !s.email_configured
+        ? `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved. Do Step 1 (Resend API key) so we can email your verification code.`
+        : `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved but NOT verified yet — enter the 6-digit code to turn alerts on.`;
+  $("saveEmailLabel").textContent = s.email_configured
+    ? "Save Gmail & send code" : "Save Gmail";
+  // "Send verification code" only when it can actually work and no code
+  // is already on its way; otherwise the guided button above covers it.
+  $("sendVerifyBtn").classList.toggle("hidden",
+    !(s.email_configured && s.notification_email && !s.email_verified
+      && !s.verification_code_sent));
+  $("verifyBlock").classList.toggle("hidden", !s.verification_code_sent);
+  // Step 4 stays locked until verification, with the reason under it.
+  $("testEmailBtn").disabled = s.setup_step !== "done";
+  $("testEmailHint").textContent = s.setup_step === "done"
+    ? "All steps done. Send a test to see the alert email in your Gmail."
+    : "Locked until Steps 1–3 are done: Resend key, Gmail, verification code.";
   renderEmailSetup();
   updatePushStatus();
 }
@@ -831,6 +1012,9 @@ $("saveSettingsBtn").addEventListener("click", async () => {
       monitoring_paused: !$("setPausedToggle").checked,
     }) }));
     toast("Monitoring settings saved.", "success");
+    const btn = $("saveSettingsBtn");
+    btn.innerHTML = `${icon("check")}Saved`;
+    setTimeout(() => { btn.textContent = "Save monitoring settings"; }, 2200);
     await refresh();
   } catch (err) { toast(err.message, "error"); }
 });
@@ -847,15 +1031,13 @@ $("setEmailEnabled").addEventListener("change", async (e) => {
       body: JSON.stringify({ email_enabled: e.target.checked }) }));
   } catch (err) { toast(err.message, "error"); }
 });
-$("saveResendKeyBtn").addEventListener("click", async () => {
-  const input = $("setResendKey");
+async function saveResendKeyFrom(input, btn, inSettings) {
   const apiKey = input.value.trim();
   if (!apiKey) {
     toast("Paste your Resend API key first — it starts with re_.", "error");
-    input.focus();
+    highlightField(input);
     return;
   }
-  const btn = $("saveResendKeyBtn");
   btn.disabled = true;
   btn.textContent = "Verifying with Resend…";
   try {
@@ -867,10 +1049,19 @@ $("saveResendKeyBtn").addEventListener("click", async () => {
     renderSettings(r);
     toast(r.message, r.verified ? "success" : "info");
     if (r.verified) confetti();
-  } catch (err) { toast(err.message, "error"); }
+    // Auto-advance: Gmail already saved -> send its code right away.
+    if (r.notification_email && !r.email_verified) {
+      await resendVerificationCode(
+        inSettings ? $("emailStatus") : $("setupStatus"), inSettings);
+    } else {
+      highlightField(inSettings ? $("setEmail") : $("setupEmail"));
+    }
+  } catch (err) { toast(err.message, "error"); highlightField(input); }
   btn.disabled = false;
   btn.innerHTML = `${icon("key")}Save key`;
-});
+}
+$("saveResendKeyBtn").addEventListener("click", () =>
+  saveResendKeyFrom($("setResendKey"), $("saveResendKeyBtn"), true));
 $("setResendKey").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); $("saveResendKeyBtn").click(); }
 });
@@ -899,45 +1090,33 @@ $("saveResendFromBtn").addEventListener("click", async () => {
   } catch (err) { toast(err.message, "error"); }
 });
 $("saveEmailBtn").addEventListener("click", async () => {
-  const email = $("setEmail").value.trim();
-  if (email && !validEmail(email)) {
-    toast("Enter a valid Gmail address, like yourname@gmail.com.", "error");
-    return;
+  const btn = $("saveEmailBtn");
+  btn.disabled = true;
+  try {
+    await saveGmailAndMaybeSendCode($("setEmail"), $("emailStatus"), true);
+  } catch (err) {
+    toast(err.message, "error");
+    jumpToSetupStep(err.code, true);
   }
-  try {
-    renderSettings(await api("/api/settings/email", { method: "POST",
-      body: JSON.stringify({ email }) }));
-    toast("Gmail saved. Now send a verification code.", "success");
-  } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
 });
-$("sendVerifyBtn").addEventListener("click", async () => {
-  try {
-    const email = $("setEmail").value.trim();
-    if (email && email !== (state.settings || {}).notification_email) {
-      if (!validEmail(email)) {
-        toast("Enter a valid Gmail address, like yourname@gmail.com.", "error");
-        return;
-      }
-      await api("/api/settings/email", { method: "POST", body: JSON.stringify({ email }) });
-    }
-    const r = await api("/api/settings/email/send-verification", { method: "POST" });
-    toast(r.message, "success");
-    await loadSettings();
-  } catch (err) { toast(err.message, "error"); }
-});
+$("sendVerifyBtn").addEventListener("click", () =>
+  resendVerificationCode($("emailStatus"), true));
+$("resendCodeBtn").addEventListener("click", () =>
+  resendVerificationCode($("emailStatus"), true));
 $("verifyBtn").addEventListener("click", async () => {
   try {
     renderSettings(await api("/api/settings/email/verify", { method: "POST",
       body: JSON.stringify({ code: $("verifyCode").value }) }));
     toast("Gmail verified — you'll get an email when a link becomes working.", "success");
     confetti(); chime();
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); jumpToSetupStep(err.code, true); }
 });
 $("testEmailBtn").addEventListener("click", async () => {
   try {
     const r = await api("/api/settings/email/test", { method: "POST" });
     toast(r.message, "success");
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); jumpToSetupStep(err.code, true); }
 });
 $("logoutBtn").addEventListener("click", async () => {
   await api("/api/logout", { method: "POST" }).catch(() => {});
@@ -962,13 +1141,20 @@ async function updatePushStatus() {
     `${subs} device${subs === 1 ? "" : "s"} subscribed. ` +
     "Push works even when this page is closed (HTTPS required).";
   $("notifyBtn").querySelector(".btn-label").textContent =
-    Notification.permission === "granted" ? "Notifications on" : "Enable notifications";
+    Notification.permission === "granted" ? "Notifications on"
+    : Notification.permission === "denied" ? "Notifications blocked"
+    : "Enable notifications";
 }
 async function enablePush() {
   if (!("Notification" in window)) { toast("Notifications aren't supported in this browser.", "error"); return; }
+  if (Notification.permission === "denied") {
+    toast("Notifications are blocked for this site. Allow them in your browser site settings, then try again.", "error");
+    updatePushStatus();
+    return;
+  }
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    toast("Notification permission was not granted.", "error");
+    toast("Notification permission was not granted. You can allow it later in browser site settings.", "error");
     updatePushStatus();
     return;
   }

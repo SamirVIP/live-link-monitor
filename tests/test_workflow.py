@@ -1215,11 +1215,119 @@ def main() -> int:
                   and len(client_pg.get("/api/activity").json()["activity"]) >= 2)
             # Schema creation/migration is idempotent on a second boot.
             app_pg2 = create_app(database_url=pg_uri, start_scheduler=False)
+            pg_settings = client_pg.get("/api/settings").json()
+            check("postgres database_persistent true",
+                  pg_settings["database_persistent"] is True
+                  and pg_settings["database_kind"] == "postgres")
             check("Postgres second boot: schema idempotent, data intact",
                   len(TestClient(app_pg2).get("/api/links").json()["links"]) == 2)
             os.environ.pop("SERVERLESS_MODE", None)
         finally:
             pg.cleanup()
+
+
+    print("== guided setup steps + database permanence ==")
+    # Local SQLite on a real disk is permanent; health reports it.
+    local_settings = client.get("/api/settings").json()
+    check("local sqlite database_persistent true",
+          local_settings["database_persistent"] is True
+          and local_settings["database_kind"] == "sqlite")
+    health = client.get("/api/health").json()
+    check("health reports database kind + persistence",
+          health["database"] == "sqlite"
+          and health["database_persistent"] is True)
+    check("setup_step done when verified + provider configured",
+          local_settings["setup_step"] == "done")
+
+    # Samir's exact trap: Gmail saved, no Resend key / provider yet.
+    smtp_env = {k: os.environ.pop(k) for k in
+                ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME",
+                 "SMTP_PASSWORD", "SMTP_FROM") if k in os.environ}
+    os.environ.pop("RESEND_API_KEY", None)
+    try:
+        guided = TestClient(create_app(
+            db_path=os.path.join(tmp, "guided.db"), start_scheduler=False))
+        gs = guided.get("/api/settings").json()
+        check("fresh setup_step is resend_key",
+              gs["setup_step"] == "resend_key" and not gs["email_configured"])
+        r = guided.post("/api/settings/email",
+                        json={"email": "guided@gmail.com"})
+        check("gmail saved before key: step stays resend_key",
+              r.status_code == 200 and r.json()["setup_step"] == "resend_key"
+              and r.json()["email_setup_state"] == "pending_verification")
+        r = guided.post("/api/settings/email/send-verification")
+        check("verify without provider: structured email_not_configured",
+              r.status_code == 503
+              and r.json()["detail"]["code"] == "email_not_configured"
+              and "Step 1" in r.json()["detail"]["message"], r.text)
+        r = guided.post("/api/settings/email/test")
+        check("test without provider: structured email_not_configured",
+              r.status_code == 503
+              and r.json()["detail"]["code"] == "email_not_configured", r.text)
+        check("no code sent yet: verification_code_sent false",
+              guided.get("/api/settings").json()["verification_code_sent"] is False)
+    finally:
+        os.environ.update(smtp_env)
+
+    # Provider configured (SMTP): gmail -> verify -> done transitions.
+    gs = guided.get("/api/settings").json()
+    check("provider added: setup_step advances to verify",
+          gs["setup_step"] == "verify" and gs["email_configured"])
+    r = guided.post("/api/settings/email/test")
+    check("test before verify: structured gmail_not_verified",
+          r.status_code == 422
+          and r.json()["detail"]["code"] == "gmail_not_verified", r.text)
+    sink_before = len(sink.messages)
+    r = guided.post("/api/settings/email/send-verification")
+    check("send verification after provider added", r.status_code == 200, r.text)
+    check("verification_code_sent true after sending",
+          guided.get("/api/settings").json()["verification_code_sent"] is True)
+    wait_for(lambda: len(sink.messages) == sink_before + 1,
+             desc="guided verification email in sink")
+    r = guided.post("/api/settings/email/verify", json={"code": "000000"})
+    check("wrong code: structured bad_code",
+          r.status_code == 422
+          and r.json()["detail"]["code"] == "bad_code", r.text)
+    m = re.search(r"Verification code: (\d{6})", sink.messages[-1])
+    r = guided.post("/api/settings/email/verify", json={"code": m.group(1)})
+    check("verify completes setup: setup_step done",
+          r.status_code == 200 and r.json()["setup_step"] == "done"
+          and r.json()["verification_code_sent"] is False)
+
+    # Provider configured but no Gmail yet: gmail step + gmail_missing.
+    guided2 = TestClient(create_app(
+        db_path=os.path.join(tmp, "guided2.db"), start_scheduler=False))
+    check("provider ready, no gmail: setup_step gmail",
+          guided2.get("/api/settings").json()["setup_step"] == "gmail")
+    r = guided2.post("/api/settings/email/send-verification")
+    check("verify without gmail: structured gmail_missing",
+          r.status_code == 422
+          and r.json()["detail"]["code"] == "gmail_missing", r.text)
+    r = guided2.post("/api/settings/email/test")
+    check("test without gmail: structured gmail_missing",
+          r.status_code == 422
+          and r.json()["detail"]["code"] == "gmail_missing", r.text)
+    r = guided2.post("/api/settings/email", json={"email": "nope"})
+    check("invalid gmail: structured invalid_email",
+          r.status_code == 422
+          and r.json()["detail"]["code"] == "invalid_email", r.text)
+
+    # Serverless + SQLite fallback (Vercel before Neon): not persistent.
+    os.environ["SERVERLESS_MODE"] = "true"
+    try:
+        serverless_client = TestClient(create_app(
+            db_path=os.path.join(tmp, "serverless.db"),
+            start_scheduler=False))
+        ss = serverless_client.get("/api/settings").json()
+        check("serverless sqlite database_persistent false",
+              ss["database_persistent"] is False
+              and ss["database_kind"] == "sqlite")
+        sh = serverless_client.get("/api/health").json()
+        check("health reports temporary database",
+              sh["database"] == "sqlite"
+              and sh["database_persistent"] is False)
+    finally:
+        os.environ.pop("SERVERLESS_MODE", None)
 
     print(f"\nALL {len(PASSED)} CHECKS PASSED")
     return 0

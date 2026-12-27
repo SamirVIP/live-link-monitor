@@ -58,6 +58,12 @@ def _env_bool(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def api_error(status: int, code: str, message: str) -> HTTPException:
+    """Structured error the UI can act on (jump to the right setup step)
+    instead of only showing a toast. Shape: {"detail": {"code", "message"}}."""
+    return HTTPException(status, {"code": code, "message": message})
+
+
 @dataclass
 class AppState:
     db: Database
@@ -994,6 +1000,18 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
     if state.allow_private:
         log.warning("ALLOW_PRIVATE_URLS=true — SSRF protection for private addresses is OFF (local testing only)")
 
+    def database_info() -> dict:
+        """Permanence of the storage behind this deployment.
+
+        Postgres (Neon via DATABASE_URL) is permanent everywhere. SQLite on
+        a real disk (local/Render) is permanent. SQLite in serverless mode
+        is the ephemeral /tmp fallback used before Neon is connected on
+        Vercel — settings/links can vanish between instances, so the UI
+        must warn loudly instead of letting states look inconsistent."""
+        kind = state.db.dialect
+        persistent = kind == "postgres" or not state.serverless
+        return {"database_kind": kind, "database_persistent": persistent}
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         tasks = []
@@ -1056,7 +1074,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
             return {"ok": True, "auth_required": False}
         if not hmac.compare_digest(body.password, state.site_password):
             await asyncio.sleep(0.5)
-            raise HTTPException(401, "Wrong password.")
+            raise HTTPException(401, "Wrong password. Check it and try again.")
         response = JSONResponse({"ok": True})
         secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
         response.set_cookie("llm_session", make_session_cookie(state), max_age=7 * 24 * 3600,
@@ -1071,7 +1089,10 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
 
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "time_bdt": format_dhaka(utcnow())}
+        info = database_info()
+        return {"ok": True, "time_bdt": format_dhaka(utcnow()),
+                "database": info["database_kind"],
+                "database_persistent": info["database_persistent"]}
 
     # ---- links ----
     def all_tags_summary() -> list[dict]:
@@ -1495,6 +1516,27 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
             s["email_setup_state"] = "pending_verification"
         else:
             s["email_setup_state"] = "verified"
+        # Guided setup state machine — the single source of truth for the
+        # step UI on the dashboard card and in Settings. Order matters:
+        # a Gmail saved before the Resend key exists still reports
+        # "resend_key" as the current step, so the user is guided to the
+        # missing piece instead of hitting dead-end errors.
+        if not s["email_configured"]:
+            s["setup_step"] = "resend_key"
+        elif not s["notification_email"]:
+            s["setup_step"] = "gmail"
+        elif not s["email_verified"]:
+            s["setup_step"] = "verify"
+        else:
+            s["setup_step"] = "done"
+        # The code input only appears after a code was actually sent and
+        # has not expired yet (survives reload via server state).
+        code_hash = get_raw_setting(state, "email_verify_code_hash") or ""
+        code_expires = parse_iso(get_raw_setting(state, "email_verify_expires"))
+        s["verification_code_sent"] = bool(
+            code_hash and code_expires is not None and code_expires >= utcnow()
+            and not s["email_verified"])
+        s.update(database_info())
         s["push_subscriptions"] = state.db.query_one(
             "SELECT COUNT(*) AS c FROM push_subscriptions")["c"]
         s["auth_required"] = bool(state.site_password)
@@ -1620,7 +1662,7 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
     async def set_email(body: EmailIn):
         email = body.email.strip()
         if email and not EMAIL_RE.match(email):
-            raise HTTPException(422, "Enter a valid email address.")
+            raise api_error(422, "invalid_email", "Enter a valid Gmail address, like yourname@gmail.com.")
         current = get_settings(state)
         if email != current["notification_email"]:
             set_setting(state, "notification_email", email)
@@ -1633,13 +1675,15 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
     async def send_verification(request: Request):
         settings = get_settings(state)
         email = settings["notification_email"]
-        if not email:
-            raise HTTPException(422, "Save your notification email first.")
         if notifications.email_provider(effective_resend_config(state)) is None \
                 and state.email_sender is None:
-            raise HTTPException(503, "Email sending is not configured yet, so a "
-                                     "verification email cannot be sent. Open Settings "
-                                     "and add your Resend API key first (recommended).")
+            raise api_error(503, "email_not_configured",
+                            "Step 1 first: add your Resend API key, then we "
+                            "can email your verification code.")
+        if not email:
+            raise api_error(422, "gmail_missing",
+                            "Step 2 first: enter your Gmail address, then "
+                            "we will send the verification code.")
         token = secrets.token_urlsafe(32)
         code = f"{secrets.randbelow(1000000):06d}"
         set_setting(state, "email_verify_token_hash", hashlib.sha256(token.encode()).hexdigest())
@@ -1673,20 +1717,27 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
     @app.post("/api/settings/email/verify")
     async def verify_email_code(body: VerifyCodeIn):
         if not _verify_email_token(body.code, "code"):
-            raise HTTPException(422, "Wrong or expired verification code.")
+            raise api_error(422, "bad_code",
+                            "That code is wrong or expired. Check the "
+                            "newest email, or tap Resend code.")
         return settings_payload()
 
     @app.post("/api/settings/email/test")
     async def send_test_email():
         settings = get_settings(state)
         email = settings["notification_email"]
-        if not email:
-            raise HTTPException(422, "Save your notification email first.")
         cfg = effective_resend_config(state)
         if notifications.email_provider(cfg) is None and state.email_sender is None:
-            raise HTTPException(503, "Email sending is not configured yet. Open "
-                                     "Settings and add your Resend API key first "
-                                     "(recommended).")
+            raise api_error(503, "email_not_configured",
+                            "Step 1 first: add your Resend API key, then "
+                            "send a test email.")
+        if not email:
+            raise api_error(422, "gmail_missing",
+                            "Step 2 first: enter your Gmail address.")
+        if not settings["email_verified"]:
+            raise api_error(422, "gmail_not_verified",
+                            "Step 3 first: verify your Gmail with the "
+                            "6-digit code, then send a test email.")
         subject, body_text, body_html = email_templates.test_email(
             notifications.email_provider_label(cfg), format_dhaka(utcnow()),
             dashboard_url=state.public_base_url)

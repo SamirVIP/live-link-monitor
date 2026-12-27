@@ -491,3 +491,79 @@ kbd { background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.28)
 @media (prefers-reduced-motion: reduce) {
   .ic-spin, .details { animation: none !important; }
 }
+
+/* ---- guided email setup steps + temporary-storage banner ---- */
+.db-banner { display: flex; gap: 14px; align-items: flex-start;
+  padding: 18px 20px; margin: 0 0 18px; border-radius: 26px;
+  border: 1px solid rgba(255,190,70,.55);
+  background: linear-gradient(150deg, rgba(255,176,32,.20), rgba(255,120,40,.09));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 0 30px rgba(255,170,40,.14);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%); }
+.db-banner > .icon-slot .ic, .db-banner .ic { color: #ffc65c; width: 24px; height: 24px; }
+.db-banner strong { letter-spacing: -.01em; }
+.db-banner p { margin: 5px 0 0; color: var(--muted); line-height: 1.5; font-size: .94rem; }
+.db-banner .pill-btn { flex: none; margin-left: auto; }
+.steps { list-style: none; margin: 4px 0 16px; padding: 0;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.step { display: flex; gap: 9px; align-items: flex-start; padding: 11px 12px;
+  border-radius: 17px; border: 1px solid rgba(255,255,255,.10);
+  background: rgba(255,255,255,.035);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.10); min-width: 0; }
+.step-badge { flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; font-weight: 800; font-size: .85rem;
+  background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); }
+.step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.step-text strong { font-size: .88rem; letter-spacing: -.01em; line-height: 1.25; }
+.step-text small { color: var(--muted); font-size: .76rem; line-height: 1.35; }
+.step-current { border-color: rgba(34,255,136,.55);
+  background: linear-gradient(160deg, rgba(34,255,136,.14), rgba(34,255,136,.04));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 0 22px rgba(34,255,136,.18); }
+.step-current .step-badge { background: linear-gradient(180deg,#2ee884,#0fc95f);
+  color: #04150b; border-color: transparent;
+  box-shadow: 0 0 14px rgba(34,255,136,.5); }
+.step-done { opacity: .85; }
+.step-done .step-badge { background: rgba(34,255,136,.16); color: var(--green);
+  border-color: rgba(34,255,136,.45); }
+.step-locked { opacity: .55; }
+.step-panel { margin-bottom: 6px; }
+.step-help { color: var(--muted); font-size: .92rem; line-height: 1.5;
+  margin: 10px 0; }
+.field-highlight { animation: field-glow 1.3s ease-in-out 2; }
+@keyframes field-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34,255,136,0); }
+  50% { box-shadow: 0 0 0 3px rgba(34,255,136,.75), 0 0 26px rgba(34,255,136,.45); }
+}
+.range-labels { display: flex; justify-content: space-between;
+  color: var(--muted); font-size: .78rem; font-weight: 600; margin-top: 2px; }
+button:disabled { opacity: .45; cursor: not-allowed; transform: none !important; }
+
+/* Toast: small, bottom, tap-through — never covers the action buttons */
+.toast { pointer-events: none; padding: 10px 16px; font-size: .9rem;
+  max-width: min(92vw, 430px); line-height: 1.4; text-align: left;
+  bottom: max(14px, env(safe-area-inset-bottom)); }
+
+@media (max-width: 720px) {
+  .steps { grid-template-columns: 1fr 1fr; }
+  .db-banner { flex-wrap: wrap; padding: 16px; }
+  .db-banner .pill-btn { margin-left: 0; }
+  .sheet { padding: 19px 16px; border-radius: 27px; }
+  .btn-row { flex-wrap: wrap; }
+  .btn-row .pill-btn, .btn-row .primary-btn { flex: 1 1 auto; justify-content: center; }
+  #verifyRow input { flex: 1 1 130px; min-width: 0; }
+  .key-row input { flex: 1 1 100%; }
+  .key-row .pill-btn { flex: 1 1 100%; justify-content: center; }
+  .setup-row input { flex: 1 1 100%; }
+  .grid2 { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .field-highlight { animation: none !important;
+    outline: 3px solid rgba(34,255,136,.8); outline-offset: 2px; }
+}
+@media (max-width: 720px) {
+  .setup-icon { display: none; }
+  .setup-body { flex: 1 1 100%; }
+  .setup-later { order: -1; margin-left: auto; }
+  .step { padding: 10px; }
+  .step-text strong { font-size: .84rem; }
+}

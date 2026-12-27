@@ -47,30 +47,59 @@
     <div class="extra-stat"><span data-icon="chart"></span><span>Check success rate <strong id="statSuccessRate">–</strong></span></div>
   </section>
 
-  <!-- Gmail setup card: shown until a notification email is verified -->
+  <!-- Temporary-database warning: only when storage is not permanent -->
+  <section class="db-banner glass hidden" id="dbBanner" role="alert">
+    <span data-icon="alert"></span>
+    <div>
+      <strong>Temporary storage — connect Neon Postgres to keep your data.</strong>
+      <p>Right now links and settings are stored temporarily and may disappear.
+        In Vercel, open this project → <strong>Storage</strong> → add
+        <strong>Neon Postgres</strong> (free), then redeploy. Until then, finish
+        setup after connecting Neon so nothing is lost.</p>
+    </div>
+    <a class="pill-btn" href="https://vercel.com/dashboard" target="_blank"
+       rel="noopener noreferrer"><span data-icon="external"></span>Open Vercel</a>
+  </section>
+
+  <!-- Guided email setup: 4 steps, only the current step needs action -->
   <section class="setup-card glass hidden" id="emailSetupCard" aria-label="Email notifications setup">
     <div class="setup-icon"><span data-icon="mail"></span></div>
     <div class="setup-body">
       <h2 id="setupTitle">Get notified on Gmail</h2>
-      <p id="setupText">Tell us your Gmail address. The moment any monitored link
-        turns <strong class="green">WORKING</strong>, we send the alert email
-        straight to that Gmail — even when this page is closed.</p>
+      <p id="setupText">Four quick steps. The moment any monitored link turns
+        <strong class="green">WORKING</strong>, we email that Gmail — even
+        when this page is closed.</p>
+      <ol class="steps" id="setupSteps" aria-label="Email setup progress"></ol>
       <div id="setupForm">
-        <div class="setup-row">
-          <input id="setupEmail" type="email" placeholder="yourname@gmail.com"
-                 autocomplete="email" inputmode="email">
-          <button class="primary-btn" id="setupSendBtn" type="button">
-            <span data-icon="mail"></span>Send verification code</button>
+        <div class="step-panel hidden" id="setupResendPanel">
+          <p class="step-help">Paste your Resend API key (free at
+            <strong>resend.com → API Keys</strong>). It stays on your server
+            and is never shown again.</p>
+          <div class="setup-row">
+            <input id="setupResendKey" type="password" placeholder="re_xxxxxxxxxxxxxxxx"
+                   autocomplete="off" autocapitalize="off" spellcheck="false"
+                   aria-label="Resend API key">
+            <button class="primary-btn" id="setupSaveKeyBtn" type="button">
+              <span data-icon="key"></span>Save key</button>
+          </div>
         </div>
+        <div class="setup-row" id="setupGmailRow">
+          <input id="setupEmail" type="email" placeholder="yourname@gmail.com"
+                 autocomplete="email" inputmode="email" aria-label="Your Gmail address">
+          <button class="primary-btn" id="setupSendBtn" type="button">
+            <span data-icon="mail"></span><span id="setupSendLabel">Save Gmail</span></button>
+        </div>
+        <p class="step-help hidden" id="setupGmailHint"></p>
         <div class="setup-row hidden" id="setupCodeRow">
-          <input id="setupCode" type="text" placeholder="6-digit code"
-                 inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+          <input id="setupCode" type="text" placeholder="6-digit code from your Gmail"
+                 inputmode="numeric" maxlength="6" autocomplete="one-time-code"
+                 aria-label="6-digit verification code">
           <button class="primary-btn" id="setupVerifyBtn" type="button">
             <span data-icon="shield"></span>Verify</button>
+          <button class="pill-btn" id="setupResendCodeBtn" type="button">
+            <span data-icon="refresh"></span><span>Resend code</span></button>
         </div>
-        <p class="setup-status" id="setupStatus"></p>
-        <button class="pill-btn hidden" id="setupSettingsBtn" type="button">
-          <span data-icon="key"></span>Open Settings to add Resend key</button>
+        <p class="setup-status" id="setupStatus" role="status"></p>
       </div>
       <div class="setup-done hidden" id="setupDone">
         <span class="setup-chip"><span data-icon="check"></span><span id="setupDoneText"></span></span>
@@ -127,9 +156,12 @@
   <section id="cards" class="cards" aria-live="polite"></section>
   <div id="empty" class="empty glass hidden">
     <div class="empty-icon"><span data-icon="link"></span></div>
-    <h2>No links here yet</h2>
-    <p>Add a URL above and the server will start monitoring it automatically —
-       even when this page is closed.</p>
+    <h2 id="emptyTitle">No links here yet</h2>
+    <p id="emptyText">Paste a link in the box above and tap Add link. The server
+       checks it automatically — even when this page is closed — and alerts
+       you the moment it turns WORKING.</p>
+    <button class="primary-btn" id="emptyAddBtn" type="button">
+      <span data-icon="plus"></span>Add your first link</button>
   </div>
 </main>
 
@@ -149,7 +181,16 @@
     <label class="field">
       <span>Check every <strong id="intervalLabel">3 minutes</strong>
         <small>(30 seconds – 10 minutes, not-working links only)</small></span>
-      <input type="range" id="setInterval" min="30" max="600" step="10" value="180">
+      <input type="range" id="setInterval" min="30" max="600" step="10" value="180"
+             list="intervalTicks" aria-label="Check interval">
+      <span class="range-labels" aria-hidden="true">
+        <span>30 seconds</span><span>3 minutes</span><span>10 minutes</span>
+      </span>
+      <datalist id="intervalTicks">
+        <option value="30"></option><option value="60"></option>
+        <option value="180"></option><option value="300"></option>
+        <option value="600"></option>
+      </datalist>
     </label>
     <div class="grid2">
       <label class="field"><span>Connect timeout (s)</span>
@@ -173,6 +214,15 @@
     </div>
 
     <h3>Email notifications</h3>
+    <div class="warn-banner hidden" id="dbBannerSettings" role="alert">
+      <span data-icon="alert"></span>
+      <span><strong>Temporary storage.</strong> Links and settings may disappear
+        until Neon Postgres is connected in Vercel (project → Storage → Neon,
+        free), then redeploy. Finish email setup after that so your key and
+        Gmail are stored permanently.
+        <a href="https://vercel.com/dashboard" target="_blank" rel="noopener noreferrer">Open Vercel</a></span>
+    </div>
+    <ol class="steps" id="settingsSteps" aria-label="Email setup progress"></ol>
     <div class="warn-banner hidden" id="securityWarning">
       <span data-icon="alert"></span>
       <span>No site password is set on the server, so anyone who can open this
@@ -180,8 +230,8 @@
         in your hosting dashboard to protect it.</span>
     </div>
 
-    <div class="resend-box">
-      <p class="resend-title"><span data-icon="key"></span> Resend API key</p>
+    <div class="resend-box" id="resendBox">
+      <p class="resend-title"><span data-icon="key"></span> Step 1 · Resend API key</p>
       <p class="muted" id="resendKeyStatus">Checking…</p>
       <div id="resendKeyForm">
         <div class="key-row">
@@ -212,18 +262,32 @@
     </div>
 
     <p class="muted" id="providerStatus"></p>
-    <label class="field"><span>Your Gmail address for working-link alerts</span>
+    <label class="field"><span>Step 2 · Your Gmail address for working-link alerts</span>
       <input type="email" id="setEmail" placeholder="yourname@gmail.com" autocomplete="email"></label>
     <div class="btn-row">
-      <button class="pill-btn" id="saveEmailBtn" type="button">Save email</button>
-      <button class="pill-btn" id="sendVerifyBtn" type="button"><span data-icon="shield"></span>Send verification</button>
-      <button class="pill-btn" id="testEmailBtn" type="button"><span data-icon="mail"></span>Send test email</button>
+      <button class="primary-btn" id="saveEmailBtn" type="button">
+        <span data-icon="mail"></span><span id="saveEmailLabel">Save Gmail</span></button>
+      <button class="pill-btn hidden" id="sendVerifyBtn" type="button">
+        <span data-icon="shield"></span><span>Send verification code</span></button>
     </div>
     <p class="muted" id="emailStatus"></p>
-    <div class="btn-row" id="verifyRow">
-      <input type="text" id="verifyCode" placeholder="6-digit code" inputmode="numeric" maxlength="6">
-      <button class="pill-btn" id="verifyBtn" type="button">Verify code</button>
+    <div id="verifyBlock" class="hidden">
+      <p class="step-help">Step 3 · Enter the 6-digit code we emailed to your Gmail.</p>
+      <div class="btn-row" id="verifyRow">
+        <input type="text" id="verifyCode" placeholder="6-digit code" inputmode="numeric"
+               maxlength="6" autocomplete="one-time-code" aria-label="6-digit verification code">
+        <button class="primary-btn" id="verifyBtn" type="button">
+          <span data-icon="shield"></span>Verify code</button>
+        <button class="pill-btn" id="resendCodeBtn" type="button">
+          <span data-icon="refresh"></span><span>Resend code</span></button>
+      </div>
     </div>
+    <p class="step-help">Step 4 · Send a test email to confirm everything works.</p>
+    <div class="btn-row">
+      <button class="pill-btn" id="testEmailBtn" type="button" disabled>
+        <span data-icon="mail"></span>Send test email</button>
+    </div>
+    <p class="muted" id="testEmailHint"></p>
     <label class="row">
       <span>Email me when a link becomes working</span>
       <span class="switch"><input type="checkbox" id="setEmailEnabled"><span class="track"></span></span>
