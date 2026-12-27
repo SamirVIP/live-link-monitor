@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import html as html_lib
 
-BG = "#05070d"
-CARD = "#0d1322"
-CARD_EDGE = "#22304d"
-TEXT = "#f2f5fb"
-MUTED = "#9fb0cc"
+BG = "#050606"
+CARD = "#111413"
+CARD_EDGE = "#2c332e"
+TEXT = "#f4f7f4"
+MUTED = "#aeb8af"
 GREEN = "#22ff88"
 GREEN_DEEP = "#0fc95f"
 
@@ -33,12 +33,12 @@ def _shell(preheader: str, inner: str) -> str:
 <body style="margin:0;padding:0;background-color:{BG};">
 <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{_esc(preheader)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-       style="background-color:{BG};background-image:radial-gradient(120% 90% at 50% 0%, #0b1a2e 0%, {BG} 60%);">
+       style="background-color:{BG};background-image:radial-gradient(120% 90% at 50% 0%, #101312 0%, {BG} 60%);">
 <tr><td align="center" style="padding:36px 16px 44px 16px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"
        style="width:100%;max-width:600px;">
 {inner}
-<tr><td align="center" style="padding:26px 10px 0 10px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#5f6f8f;">
+<tr><td align="center" style="padding:26px 10px 0 10px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#77837a;">
 Live Link Monitor &middot; All times are Bangladesh time (Asia/Dhaka, UTC+6)
 </td></tr>
 </table>
@@ -56,13 +56,13 @@ def _header(kicker: str) -> str:
 
 def _card_open() -> str:
     return f"""
-<tr><td style="background-color:{CARD};background-image:linear-gradient(150deg,#16233d 0%,#0d1322 55%,#0a1a16 100%);
+<tr><td style="background-color:{CARD};background-image:linear-gradient(150deg,#1c201d 0%,#111413 55%,#0a1a16 100%);
 border:1px solid {CARD_EDGE};border-radius:28px;padding:40px 36px;
 box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 44px rgba(34,255,136,0.16);">"""
 
 
 def _detail_row(label: str, value_html: str, last: bool = False) -> str:
-    border = "" if last else f"border-bottom:1px solid #1b2740;"
+    border = "" if last else f"border-bottom:1px solid #232825;"
     return f"""
 <tr>
 <td style="padding:13px 4px;{border}font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;font-weight:700;letter-spacing:1.5px;color:{MUTED};text-transform:uppercase;white-space:nowrap;vertical-align:top;">{_esc(label)}</td>
@@ -75,7 +75,7 @@ def _button(href: str, label: str, primary: bool = True) -> str:
         style = (f"background-color:{GREEN_DEEP};background-image:linear-gradient(180deg,#5cffab,#12e876);"
                  "color:#04150b;border:1px solid #7dffc4;box-shadow:0 8px 26px rgba(20,240,130,0.35);")
     else:
-        style = ("background-color:#182238;color:#f2f5fb;border:1px solid #33456b;")
+        style = ("background-color:#20241f;color:#f4f7f4;border:1px solid #454f47;")
     return f"""<a href="{_esc(href)}" target="_blank"
 style="display:inline-block;padding:14px 30px;border-radius:999px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:800;text-decoration:none;{style}">{_esc(label)}</a>"""
 
@@ -126,7 +126,7 @@ style="width:92px;height:92px;border-radius:50%;background-color:#0d2b1a;backgro
 </td></tr>
 <tr><td style="padding:28px 0 0 0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-style="background-color:rgba(255,255,255,0.04);border:1px solid #22304d;border-radius:20px;">
+style="background-color:rgba(255,255,255,0.04);border:1px solid #2c332e;border-radius:20px;">
 <tr><td style="padding:6px 20px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {_detail_row("Status", f'<span style="color:{GREEN};">WORKING</span>')}
@@ -163,7 +163,7 @@ Enter this code in Settings to confirm this address for
 working-link notifications. It expires in 30 minutes.
 </td></tr>
 <tr><td align="center" style="padding:28px 0 0 0;">
-<span style="display:inline-block;padding:18px 38px;border-radius:20px;background-color:#081120;border:1px solid #2b3d63;box-shadow:0 0 28px rgba(34,255,136,0.22);font-family:'SF Mono',Consolas,Menlo,monospace;font-size:40px;font-weight:800;letter-spacing:10px;color:{GREEN};">{_esc(code)}</span>
+<span style="display:inline-block;padding:18px 38px;border-radius:20px;background-color:#0a0c0b;border:1px solid #39423b;box-shadow:0 0 28px rgba(34,255,136,0.22);font-family:'SF Mono',Consolas,Menlo,monospace;font-size:40px;font-weight:800;letter-spacing:10px;color:{GREEN};">{_esc(code)}</span>
 </td></tr>
 <tr><td align="center" style="padding:30px 0 4px 0;">{_button(verify_url, "Verify email")}</td></tr>
 <tr><td align="center" style="padding:20px 14px 0 14px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:{MUTED};">
@@ -207,7 +207,7 @@ email will arrive at this address.
 </td></tr>
 <tr><td style="padding:26px 0 0 0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-style="background-color:rgba(255,255,255,0.04);border:1px solid #22304d;border-radius:20px;">
+style="background-color:rgba(255,255,255,0.04);border:1px solid #2c332e;border-radius:20px;">
 <tr><td style="padding:6px 20px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {_detail_row("Provider", _esc(provider_label))}

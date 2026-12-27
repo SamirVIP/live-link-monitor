@@ -1,18 +1,18 @@
-/* Live Link Monitor — iPhone-style Liquid Glass, dark, green/red neon status.
+/* Live Link Monitor — iPhone-style Liquid Glass, green-to-black+gray theme, green/red neon status.
    Glass material: translucent fill + backdrop blur/saturate + specular top
    highlight (inset shadow) + 1px gradient edge + soft layered shadow. */
 
 :root {
-  --bg: #05070d;
-  --text: #f2f5fb;
-  --muted: #aab4c8;
+  --bg: #050606;
+  --text: #f4f7f4;
+  --muted: #a9b4ab;
   --green: #22ff88;
   --green-soft: rgba(34, 255, 136, .55);
   --red: #ff3b57;
   --red-soft: rgba(255, 59, 87, .55);
   --glass-fill: rgba(255, 255, 255, .07);
-  --glass-fill-strong: rgba(18, 22, 34, .72);
-  --glass-edge: rgba(255, 255, 255, .22);
+  --glass-fill-strong: rgba(24, 27, 25, .78);
+  --glass-edge: rgba(220, 228, 221, .22);
   --radius: 26px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
           Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -32,20 +32,20 @@ body {
 
 /* ---- aurora background behind the glass ---- */
 .bg { position: fixed; inset: 0; z-index: -1; overflow: hidden;
-  background: radial-gradient(120% 90% at 50% 0%, #0b1224 0%, var(--bg) 60%); }
+  background: linear-gradient(180deg, #191c1a 0%, #0b0d0c 42%, var(--bg) 100%); }
 .orb { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .55;
   will-change: transform; }
 .orb-green { width: 46vw; height: 46vw; min-width: 320px; min-height: 320px;
   background: radial-gradient(circle, rgba(16, 220, 120, .8), transparent 65%);
   top: -14vw; left: -10vw; animation: drift 26s ease-in-out infinite alternate; }
-.orb-red { width: 40vw; height: 40vw; min-width: 280px; min-height: 280px;
-  background: radial-gradient(circle, rgba(255, 45, 85, .75), transparent 65%);
+.orb-gray { width: 40vw; height: 40vw; min-width: 280px; min-height: 280px;
+  background: radial-gradient(circle, rgba(190, 200, 193, .38), transparent 65%);
   top: 22vh; right: -14vw; animation: drift 32s ease-in-out infinite alternate-reverse; }
-.orb-blue { width: 52vw; height: 52vw; min-width: 360px; min-height: 360px;
-  background: radial-gradient(circle, rgba(40, 110, 255, .7), transparent 65%);
+.orb-deep { width: 52vw; height: 52vw; min-width: 360px; min-height: 360px;
+  background: radial-gradient(circle, rgba(8, 120, 64, .62), transparent 65%);
   bottom: -22vw; left: 8vw; animation: drift 38s ease-in-out infinite alternate; }
-.orb-violet { width: 34vw; height: 34vw; min-width: 240px; min-height: 240px;
-  background: radial-gradient(circle, rgba(150, 80, 255, .65), transparent 65%);
+.orb-silver { width: 34vw; height: 34vw; min-width: 240px; min-height: 240px;
+  background: radial-gradient(circle, rgba(120, 132, 124, .42), transparent 65%);
   bottom: 6vh; right: 6vw; animation: drift 30s ease-in-out infinite alternate-reverse; }
 @keyframes drift {
   from { transform: translate3d(0, 0, 0) scale(1); }
@@ -66,11 +66,11 @@ body {
   backdrop-filter: blur(22px) saturate(180%);
 }
 .glass { background: linear-gradient(145deg, rgba(255,255,255,.13), rgba(255,255,255,.04) 45%, rgba(255,255,255,.07)); }
-.glass-strong { background: linear-gradient(150deg, rgba(42,50,72,.78), rgba(14,18,30,.82));
+.glass-strong { background: linear-gradient(150deg, rgba(52,58,54,.80), rgba(13,15,14,.86));
   -webkit-backdrop-filter: blur(30px) saturate(190%);
   backdrop-filter: blur(30px) saturate(190%); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .glass, .glass-strong { background: rgba(16, 20, 32, .96); }
+  .glass, .glass-strong { background: rgba(18, 21, 19, .96); }
 }
 
 /* ---- floating glass header pill ---- */
@@ -123,7 +123,7 @@ input[type="number"], input[type="password"], select {
 }
 input:focus, select:focus { border-color: rgba(120,255,190,.65);
   box-shadow: 0 0 0 4px rgba(34,255,136,.15); }
-input::placeholder { color: #7e8aa3; }
+input::placeholder { color: #8b968e; }
 select option { color: #111; }
 
 /* ---- stats ---- */
@@ -168,7 +168,7 @@ select option { color: #111; }
   animation: glow-green 3.2s ease-in-out infinite;
 }
 .card.not-working {
-  background: linear-gradient(145deg, rgba(255,59,87,.15), rgba(255,255,255,.04) 50%, rgba(255,59,87,.06));
+  background: linear-gradient(145deg, rgba(255,59,87,.10), rgba(255,255,255,.04) 50%, rgba(255,59,87,.04));
   border-color: rgba(255,59,87,.5);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.3),
     0 0 0 1px rgba(255,59,87,.15), 0 0 26px rgba(255,59,87,.24),
@@ -352,7 +352,7 @@ kbd { background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.28)
 /* ---- Gmail setup card ---- */
 .setup-card { display: flex; gap: 18px; align-items: flex-start;
   padding: 22px; margin-bottom: 14px; border-radius: 28px;
-  background: linear-gradient(145deg, rgba(34,255,136,.15), rgba(255,255,255,.05) 48%, rgba(64,140,255,.10));
+  background: linear-gradient(145deg, rgba(34,255,136,.15), rgba(255,255,255,.05) 48%, rgba(190,200,193,.10));
   border-color: rgba(34,255,136,.45);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 0 30px rgba(34,255,136,.20),
     0 18px 40px rgba(0,0,0,.45); }
@@ -412,7 +412,7 @@ kbd { background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.28)
 .avatar img { position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; background: rgba(10,14,24,.85); }
 .card-titlewrap { flex: 1; min-width: 0; }
-.card-note { margin: 9px 0 0; color: #c7d2e6; font-size: .92rem;
+.card-note { margin: 9px 0 0; color: #cfd8d1; font-size: .92rem;
   display: flex; gap: 7px; align-items: flex-start; word-break: break-word; }
 .card-note .ic { margin-top: 2px; color: var(--muted); }
 .badge { display: inline-flex; align-items: center; gap: 7px; }
@@ -462,7 +462,7 @@ kbd { background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.28)
 .activity-item p { margin: 1px 0 2px; font-weight: 620; word-break: break-word; }
 .activity-item small { color: var(--muted); }
 .activity-icon { flex: none; width: 36px; height: 36px; border-radius: 12px;
-  display: grid; place-items: center; color: #c7d2e6;
+  display: grid; place-items: center; color: #cfd8d1;
   background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16); }
 .activity-icon.is-working { color: #04150b;
   background: linear-gradient(160deg,#5cffab,#12e876);

@@ -239,33 +239,87 @@ def working_email_body(title: str, url: str, first_detected_bdt: str) -> str:
 
 # ---------------------------------------------------------------- VAPID / Push
 
-def generate_vapid_pair() -> tuple[str, str]:
-    """Return (public_key_b64url, private_key_pem)."""
+class InvalidVapidKey(PushNotAvailable):
+    """Stored VAPID private key cannot be loaded — permanent, never retry."""
+
+
+def _public_b64(vapid) -> str:
     from cryptography.hazmat.primitives import serialization
+
+    raw_public = vapid.public_key.public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    return base64.urlsafe_b64encode(raw_public).decode().rstrip("=")
+
+
+def load_vapid(private_key: str):
+    """Load a stored VAPID private key into a py_vapid Vapid instance.
+
+    Accepts every format we may have stored or the user may set via env:
+    PEM (what generate_vapid_pair stores), base64url DER, and base64url
+    raw 32-byte scalar. This normalization is the actual bug fix:
+    pywebpush's string path calls Vapid.from_string(), which expects
+    raw/DER base64url and mangles PEM text into an ASN.1 parse error
+    ("Could not deserialize key data... invalid length") — so every live
+    push failed while mocked tests passed. Loading PEM via from_pem()
+    makes the already-stored live keypair work as-is, no rotation and
+    existing subscriptions stay valid.
+    """
+    from py_vapid import Vapid
+
+    text = (private_key or "").strip()
+    if not text:
+        raise InvalidVapidKey("VAPID private key is empty.")
+    try:
+        if "BEGIN" in text:
+            return Vapid.from_pem(text.encode())
+        return Vapid.from_string(private_key=text)
+    except Exception as exc:
+        raise InvalidVapidKey(
+            f"Stored VAPID private key cannot be loaded ({exc.__class__.__name__})."
+        ) from exc
+
+
+def vapid_pair_usable(public_key: str, private_key: str) -> bool:
+    """True only if the private key loads AND matches the public key
+    browsers subscribed against."""
+    try:
+        vapid = load_vapid(private_key)
+    except InvalidVapidKey:
+        return False
+    return _public_b64(vapid) == (public_key or "").strip().rstrip("=")
+
+
+def generate_vapid_pair() -> tuple[str, str]:
+    """Return (public_key_b64url, private_key_pem), verified loadable."""
     from py_vapid import Vapid
 
     vapid = Vapid()
     vapid.generate_keys()
-    raw_public = vapid.public_key.public_bytes(
-        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
-    )
-    public_b64 = base64.urlsafe_b64encode(raw_public).decode().rstrip("=")
+    public_b64 = _public_b64(vapid)
     private_pem = vapid.private_pem().decode()
+    # Never persist a pair we cannot load back and sign with.
+    if not vapid_pair_usable(public_b64, private_pem):  # pragma: no cover
+        raise InvalidVapidKey("Generated VAPID keypair failed verification.")
     return public_b64, private_pem
 
 
 def send_push(subscription: dict, payload: dict, vapid_private_key: str,
               vapid_subject: str) -> None:
     """Send one Web Push message. Raises WebPushException on push-service errors
-    (caller deletes the subscription on 404/410)."""
+    (caller deletes the subscription on 404/410), InvalidVapidKey if the
+    stored key cannot be loaded (permanent — caller must not retry)."""
     try:
         from pywebpush import webpush
     except ImportError as exc:  # pragma: no cover
         raise PushNotAvailable("pywebpush is not installed on the server.") from exc
+    # Pass a loaded Vapid instance, never the raw stored string (see
+    # load_vapid for why the string path breaks on PEM).
+    vapid = load_vapid(vapid_private_key)
     webpush(
         subscription_info=subscription,
         data=json.dumps(payload),
-        vapid_private_key=vapid_private_key,
+        vapid_private_key=vapid,
         vapid_claims={"sub": vapid_subject},
         timeout=20,
     )

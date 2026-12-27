@@ -40,6 +40,7 @@ const ICONS = {
   star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8Z"/>',
   globe: '<circle cx="12" cy="12" r="8.8"/><path d="M3.2 12h17.6"/><path d="M12 3.2c2.4 2.4 3.6 5.4 3.6 8.8s-1.2 6.4-3.6 8.8c-2.4-2.4-3.6-5.4-3.6-8.8S9.6 5.6 12 3.2Z"/>',
   key: '<circle cx="8" cy="15.5" r="4.5"/><circle cx="8" cy="15.5" r="1.1"/><path d="m11.3 12.2 8.2-8.2"/><path d="m15.8 7.7 3 3"/><path d="m13.2 10.3 2.4 2.4"/>',
+  unlink: '<path d="M9.5 14.5 5.8 18.2a4.2 4.2 0 0 1-6-6l3.7-3.7"/><path d="m14.5 9.5 3.7-3.7a4.2 4.2 0 0 1 6 6l-3.7 3.7"/><path d="m4 4 16 16"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -74,21 +75,34 @@ function toast(msg, kind = "info") {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
 }
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+  } catch (_) {
+    throw new Error("Could not reach the server. Check your connection and try again.");
+  }
   let data = {};
   try { data = await res.json(); } catch (_) {}
   if (res.status === 401) { location.href = "/login"; throw new Error("Login required"); }
   if (!res.ok) {
     // Structured errors carry a code the UI uses to jump to the right
     // setup step instead of leaving the user at a dead-end toast.
+    // A 500 is never shown as a raw status code — plain words only.
     const detail = data.detail;
+    const serverMessage = Array.isArray(detail)
+      ? (detail[0] && detail[0].msg) || null
+      : detail && typeof detail === "object" ? detail.message : detail;
     const err = new Error(
-      (detail && typeof detail === "object" ? detail.message : detail)
-      || `Request failed (${res.status})`);
+      res.status >= 500
+        ? (serverMessage
+           || "Something went wrong on the server. Try again; if it keeps happening, tell Muse the time.")
+        : serverMessage || "That did not work. Check the details and try again.");
     if (detail && typeof detail === "object") err.code = detail.code;
+    else if (data.code) err.code = data.code;
+    err.status = res.status;
     throw err;
   }
   return data;
@@ -102,7 +116,7 @@ function confetti() {
   const ctx = canvas.getContext("2d");
   canvas.width = innerWidth; canvas.height = innerHeight;
   canvas.classList.remove("hidden");
-  const colors = ["#22ff88", "#5cffab", "#ffffff", "#7dd3fc", "#a78bfa", "#ffd166"];
+  const colors = ["#22ff88", "#5cffab", "#ffffff", "#c9d4cb", "#12e876", "#8b968e"];
   const parts = Array.from({ length: 130 }, () => ({
     x: Math.random() * canvas.width,
     y: -30 - Math.random() * canvas.height * 0.35,
@@ -211,7 +225,11 @@ function avatarHtml(link) {
   let hash = 0;
   for (const ch of host) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
   const letter = (host.replace(/^www\./, "").match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
-  return `<div class="avatar" style="background:linear-gradient(145deg,hsl(${hash} 85% 55%),hsl(${(hash + 55) % 360} 85% 42%))" aria-hidden="true">
+  // Green-to-gray family only: emerald hue band + silver-gray depth,
+  // varied per host so cards stay distinguishable within the theme.
+  const hue = 132 + (hash % 34);            // 132-165 emerald
+  const light = 38 + (hash % 18);           // 38-55%
+  return `<div class="avatar" style="background:linear-gradient(145deg,hsl(${hue} 72% ${light}%),hsl(${hue - 18} 14% ${Math.max(22, light - 14)}%))" aria-hidden="true">
     <span>${esc(letter)}</span>
     ${origin ? `<img src="${esc(origin)}/favicon.ico" alt="" loading="lazy" onerror="this.remove()">` : ""}
   </div>`;
@@ -590,6 +608,26 @@ $("setupTestBtn").addEventListener("click", async () => {
     toast(r.message, "success");
   } catch (err) { toast(err.message, "error"); jumpToSetupStep(err.code, false); }
 });
+/* Disconnect the notification Gmail. Keeps the Resend key, links and
+   history; guided steps fall back to entering a Gmail again. */
+async function disconnectEmail() {
+  const email = state.settings && state.settings.notification_email;
+  if (!email) return;
+  if (!confirm(`Disconnect ${email}? Working-link alert emails will stop ` +
+               "until you connect a Gmail again. Your Resend API key, " +
+               "links and history stay.")) return;
+  try {
+    const r = await api("/api/settings/email", { method: "DELETE" });
+    state.setupDismissed = false;
+    try { sessionStorage.removeItem("llm-setup-later"); } catch (_) {}
+    $("setEmail").value = "";
+    $("setupEmail").value = "";
+    renderSettings(r);
+    toast(r.message, "success");
+  } catch (err) { toast(err.message, "error"); }
+}
+$("setupDisconnectBtn").addEventListener("click", disconnectEmail);
+$("disconnectEmailBtn").addEventListener("click", disconnectEmail);
 
 /* ---------------- notifications (page open) ---------------- */
 function notifyWorking(link) {
@@ -821,6 +859,7 @@ const ACTIVITY_ICONS = {
   resumed: "play", edited: "edit", deleted: "trash",
   email_verified: "mail", imported: "upload",
   resend_key_added: "key", resend_key_removed: "key",
+  email_disconnected: "unlink", push_key_rotated: "bell",
 };
 async function loadActivity() {
   try {
@@ -887,6 +926,9 @@ function openEdit(link) {
   openSheet("editBackdrop");
 }
 $("editSaveBtn").addEventListener("click", async () => {
+  const btn = $("editSaveBtn");
+  if (btn.disabled) return;
+  btn.disabled = true;
   try {
     await api(`/api/links/${editingId}`, { method: "PATCH", body: JSON.stringify({
       title: $("editTitle").value, url: $("editUrl").value,
@@ -895,7 +937,12 @@ $("editSaveBtn").addEventListener("click", async () => {
     toast("Saved.", "success");
     await refresh();
   } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
 });
+["editTitle", "editUrl", "editTags", "editNote"].forEach((id) =>
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("editSaveBtn").click(); }
+  }));
 
 /* ---------------- settings sheet ---------------- */
 function renderResendSettings(s) {
@@ -990,6 +1037,8 @@ function renderSettings(s) {
   $("testEmailHint").textContent = s.setup_step === "done"
     ? "All steps done. Send a test to see the alert email in your Gmail."
     : "Locked until Steps 1–3 are done: Resend key, Gmail, verification code.";
+  // Disconnect is offered whenever a Gmail is connected (verified or not).
+  $("disconnectEmailRow").classList.toggle("hidden", !s.notification_email);
   renderEmailSetup();
   updatePushStatus();
 }
@@ -1004,6 +1053,9 @@ $("setInterval").addEventListener("input", (e) => {
   $("intervalLabel").textContent = intervalText(Number(e.target.value));
 });
 $("saveSettingsBtn").addEventListener("click", async () => {
+  const saveBtn = $("saveSettingsBtn");
+  if (saveBtn.disabled) return;
+  saveBtn.disabled = true;
   try {
     renderSettings(await api("/api/settings", { method: "PUT", body: JSON.stringify({
       interval_seconds: Number($("setInterval").value),
@@ -1017,6 +1069,7 @@ $("saveSettingsBtn").addEventListener("click", async () => {
     setTimeout(() => { btn.textContent = "Save monitoring settings"; }, 2200);
     await refresh();
   } catch (err) { toast(err.message, "error"); }
+  saveBtn.disabled = false;
 });
 $("setSoundToggle").addEventListener("change", async (e) => {
   try {
@@ -1137,9 +1190,13 @@ async function updatePushStatus() {
     return;
   }
   const subs = state.settings ? state.settings.push_subscriptions : 0;
-  el.textContent = `Permission: ${Notification.permission}. ` +
-    `${subs} device${subs === 1 ? "" : "s"} subscribed. ` +
-    "Push works even when this page is closed (HTTPS required).";
+  el.textContent = (state.settings && state.settings.push_needs_reenable
+      ? "The push key was regenerated, so old subscriptions were removed. "
+        + "Tap Enable on this device to re-enable notifications. "
+      : "")
+    + `Permission: ${Notification.permission}. `
+    + `${subs} device${subs === 1 ? "" : "s"} subscribed. `
+    + "Push works even when this page is closed (HTTPS required).";
   $("notifyBtn").querySelector(".btn-label").textContent =
     Notification.permission === "granted" ? "Notifications on"
     : Notification.permission === "denied" ? "Notifications blocked"
@@ -1164,6 +1221,13 @@ async function enablePush() {
       await navigator.serviceWorker.ready;
       const { public_key } = await api("/api/push/public-key");
       let sub = await reg.pushManager.getSubscription();
+      // After a server key rotation the browser subscription is bound to
+      // the old key and can never receive pushes: drop it and resubscribe
+      // against the current public key.
+      if (sub && state.settings && state.settings.push_needs_reenable) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,

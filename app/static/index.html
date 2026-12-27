@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#05070d">
+<meta name="theme-color" content="#050606">
 <title>Live Link Monitor</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.json">
@@ -12,9 +12,9 @@
 <body>
 <div class="bg" aria-hidden="true">
   <div class="orb orb-green"></div>
-  <div class="orb orb-red"></div>
-  <div class="orb orb-blue"></div>
-  <div class="orb orb-violet"></div>
+  <div class="orb orb-gray"></div>
+  <div class="orb orb-deep"></div>
+  <div class="orb orb-silver"></div>
 </div>
 <canvas id="confetti" class="confetti hidden" aria-hidden="true"></canvas>
 
@@ -105,6 +105,7 @@
         <span class="setup-chip"><span data-icon="check"></span><span id="setupDoneText"></span></span>
         <button class="pill-btn" id="setupChangeBtn" type="button">Change</button>
         <button class="pill-btn" id="setupTestBtn" type="button"><span data-icon="mail"></span>Send test email</button>
+        <button class="pill-btn danger" id="setupDisconnectBtn" type="button"><span data-icon="unlink"></span>Disconnect email</button>
       </div>
     </div>
     <button class="pill-btn setup-later" id="setupLaterBtn" type="button">Later</button>
@@ -288,6 +289,12 @@
         <span data-icon="mail"></span>Send test email</button>
     </div>
     <p class="muted" id="testEmailHint"></p>
+    <div class="btn-row hidden" id="disconnectEmailRow">
+      <button class="pill-btn danger" id="disconnectEmailBtn" type="button">
+        <span data-icon="unlink"></span>Disconnect email</button>
+      <span class="muted">Stops alert emails to this Gmail. Your Resend key,
+        links and history stay.</span>
+    </div>
     <label class="row">
       <span>Email me when a link becomes working</span>
       <span class="switch"><input type="checkbox" id="setEmailEnabled"><span class="track"></span></span>

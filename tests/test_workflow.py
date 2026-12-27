@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import re
 import socket
@@ -217,7 +218,8 @@ def main() -> int:
     print("== push subscription ==")
     r = client.post("/api/push/subscribe", json={"subscription": {
         "endpoint": "https://push.example.com/sub/abc",
-        "keys": {"p256dh": "fake", "auth": "fake"}}})
+        "keys": {"p256dh": "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+                 "auth": "AAECAwQFBgcICQoLDA0ODw"}}})
     check("store push subscription", r.status_code == 200)
     r = client.get("/api/push/public-key")
     check("VAPID public key generated + served", r.status_code == 200 and len(r.json()["public_key"]) > 40)
@@ -1328,6 +1330,392 @@ def main() -> int:
               and sh["database_persistent"] is False)
     finally:
         os.environ.pop("SERVERLESS_MODE", None)
+
+    # =====================================================================
+    # Regression round 2026-12-28: live add-link 500 (is_site_local on
+    # IPv4), live push VAPID PEM format, disconnect email, plain 500s.
+    # =====================================================================
+    print("== regression: public-IP SSRF check (add-link 500) ==")
+    import ipaddress as _ip
+    from app.checker import _is_blocked_ip, assert_public_url
+    for addr, blocked in [
+            ("8.8.8.8", False), ("1.1.1.1", False),
+            ("93.184.216.34", False), ("2606:4700:4700::1111", False),
+            ("2001:4860:4860::8888", False),
+            ("192.168.1.1", True), ("10.0.0.5", True), ("172.16.0.1", True),
+            ("127.0.0.1", True), ("169.254.1.1", True), ("100.64.0.1", True),
+            ("224.0.0.1", True), ("0.0.0.0", True),
+            ("::1", True), ("fe80::1", True), ("fd00::1", True),
+            ("fec0::1", True), ("ff02::1", True), ("::", True)]:
+        check(f"_is_blocked_ip {addr} -> {blocked}",
+              _is_blocked_ip(_ip.ip_address(addr)) is blocked)
+
+    # assert_public_url with a stubbed resolver (no real DNS/network).
+    real_getaddrinfo = socket.getaddrinfo
+    def fake_resolver(mapping):
+        def _resolve(host, port, proto=0, *a, **kw):
+            ip = mapping[host]
+            family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+            sockaddr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+            return [(family, socket.SOCK_STREAM, proto, "", sockaddr)]
+        return _resolve
+    try:
+        socket.getaddrinfo = fake_resolver({
+            "example.com": "93.184.216.34",
+            "example.org": "2606:4700:4700::1111",
+            "internal.example.com": "192.168.1.50",
+        })
+        asyncio.run(assert_public_url("https://example.com/page", False))
+        check("assert_public_url allows public IPv4 host", True)
+        asyncio.run(assert_public_url("https://example.org/page", False))
+        check("assert_public_url allows public IPv6 host", True)
+        asyncio.run(assert_public_url("https://8.8.8.8/page", False))
+        check("assert_public_url allows literal public IPv4", True)
+        for bad_url in ("https://internal.example.com/admin",
+                        "https://192.168.1.1/admin",
+                        "https://[fec0::1]/admin"):
+            try:
+                asyncio.run(assert_public_url(bad_url, False))
+                was_blocked = False
+            except UrlValidationError:
+                was_blocked = True
+            check(f"assert_public_url blocks {bad_url}", was_blocked)
+
+        # End-to-end: add + bulk-add + check-now a PUBLIC link, SSRF on.
+        os.environ["ALLOW_PRIVATE_URLS"] = "false"
+        pub_app = create_app(db_path=os.path.join(tmp, "public.db"),
+                             start_scheduler=False)
+        pub_client = TestClient(pub_app)
+        r = pub_client.post("/api/links", json={
+            "title": "Example", "url": "https://example.com/"})
+        check("add public link succeeds (was live 500)",
+              r.status_code == 201, r.text[:200])
+        pub_id = r.json()["id"]
+        r = pub_client.post("/api/links/bulk", json={
+            "text": "V6 | https://example.org/\n"
+                    "Bad | https://internal.example.com/"})
+        check("bulk add public link, private line skipped",
+              r.json()["added_count"] == 1 and r.json()["skipped_count"] == 1,
+              r.text[:200])
+        import app.main as main_mod2
+        from app.checker import CheckResult as _CR
+        async def fake_check_url(url, **kw):
+            return _CR(True, 200, 42, None, url, "Example Domain")
+        real_check_url = main_mod2.check_url
+        main_mod2.check_url = fake_check_url
+        try:
+            r = pub_client.post(f"/api/links/{pub_id}/check-now")
+        finally:
+            main_mod2.check_url = real_check_url
+        check("check-now on public link works",
+              r.status_code == 200 and r.json()["status"] == "working",
+              r.text[:200])
+        check("export contains public links",
+              len(pub_client.get("/api/export.json").json()["links"]) == 2)
+    finally:
+        socket.getaddrinfo = real_getaddrinfo
+        os.environ["ALLOW_PRIVATE_URLS"] = "true"
+
+    print("== regression: real VAPID key format (live push failure) ==")
+    from app import notifications as notif
+    pub_key, priv_pem = notif.generate_vapid_pair()
+    check("generated VAPID private key is PEM", "BEGIN PRIVATE KEY" in priv_pem)
+    vapid_obj = notif.load_vapid(priv_pem)
+    headers = vapid_obj.sign({"sub": "mailto:test@example.com",
+                              "aud": "https://push.example.com"})
+    check("stored PEM key loads + signs VAPID header",
+          headers["Authorization"].startswith("vapid t=")
+          and f"k={pub_key}" in headers["Authorization"])
+    check("vapid_pair_usable accepts generated pair",
+          notif.vapid_pair_usable(pub_key, priv_pem))
+    check("vapid_pair_usable rejects garbage private key",
+          not notif.vapid_pair_usable(pub_key, "not-a-key"))
+    check("vapid_pair_usable rejects mismatched public key",
+          not notif.vapid_pair_usable(
+              notif.generate_vapid_pair()[0], priv_pem))
+    # DER + raw base64url forms (env-supplied keys) load too.
+    from cryptography.hazmat.primitives import serialization as _ser
+    der_b64 = base64.urlsafe_b64encode(vapid_obj.private_key.private_bytes(
+        _ser.Encoding.DER, _ser.PrivateFormat.PKCS8,
+        _ser.NoEncryption())).decode().rstrip("=")
+    check("DER base64url private key loads",
+          notif.vapid_pair_usable(pub_key, der_b64))
+    raw_b64 = base64.urlsafe_b64encode(
+        vapid_obj.private_key.private_numbers().private_value
+        .to_bytes(32, "big")).decode().rstrip("=")
+    check("raw base64url private key loads",
+          notif.vapid_pair_usable(pub_key, raw_b64))
+    # send_push passes a loaded Vapid instance to pywebpush (stubbed HTTP
+    # layer): signing happens for real, no network.
+    import pywebpush as _pw
+    captured = {}
+    real_webpush = _pw.webpush
+    def fake_webpush(**kw):
+        captured.update(kw)
+        captured["headers"] = kw["vapid_private_key"].sign(
+            {"sub": kw["vapid_claims"]["sub"],
+             "aud": "https://push.example.com"})
+    _pw.webpush = fake_webpush
+    try:
+        notif.send_push(
+            {"endpoint": "https://push.example.com/sub/abc",
+             "keys": {"p256dh": "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+                      "auth": "AAECAwQFBgcICQoLDA0ODw"}},
+            {"title": "t", "body": "b"}, priv_pem, "mailto:test@example.com")
+    finally:
+        _pw.webpush = real_webpush
+    check("send_push signs with stored PEM key (no deserialize error)",
+          captured["headers"]["Authorization"].startswith("vapid t="))
+    try:
+        notif.send_push({"endpoint": "https://push.example.com/x"},
+                        {"title": "t"}, "garbage-key", "mailto:test@example.com")
+        raised = False
+    except notif.InvalidVapidKey:
+        raised = True
+    check("send_push raises InvalidVapidKey on garbage key", raised)
+
+    # Stored-then-reloaded through the DB (the live Neon TEXT path).
+    vapid_app = create_app(db_path=os.path.join(tmp, "vapid.db"),
+                           start_scheduler=False)
+    vstate = vapid_app.state.monitor
+    main_mod2.set_setting(vstate, "vapid_public_key", pub_key)
+    main_mod2.set_setting(vstate, "vapid_private_key", priv_pem)
+    pair = main_mod2.get_vapid_pair(vstate)
+    check("DB-stored PEM pair reused without rotation",
+          pair == (pub_key, priv_pem)
+          and TestClient(vapid_app).get("/api/settings")
+          .json()["push_needs_reenable"] is False)
+
+    # Genuinely unusable stored pair: rotate, drop stale subs/outbox.
+    rot_app = create_app(db_path=os.path.join(tmp, "vapid-rot.db"),
+                         start_scheduler=False)
+    rstate = rot_app.state.monitor
+    main_mod2.set_setting(rstate, "vapid_public_key", pub_key)
+    main_mod2.set_setting(rstate, "vapid_private_key", "corrupted-key-data")
+    rstate.db.execute(
+        "INSERT INTO push_subscriptions(endpoint, subscription_json, "
+        "created_at, updated_at) VALUES(?, ?, ?, ?)",
+        ("https://push.example.com/stale", "{}", "2026-01-01T00:00:00Z",
+         "2026-01-01T00:00:00Z"))
+    rstate.db.execute(
+        "INSERT INTO outbox(link_id, kind, dedupe_key, payload_json, "
+        "next_attempt_at, created_at) VALUES(NULL, 'push', 'stale-1', "
+        "'{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+    new_pair = main_mod2.get_vapid_pair(rstate)
+    rot_settings = TestClient(rot_app).get("/api/settings").json()
+    check("unusable stored pair regenerated + usable",
+          new_pair is not None and new_pair[0] != pub_key
+          and notif.vapid_pair_usable(*new_pair))
+    check("rotation removes stale subscriptions + pending push outbox",
+          rot_settings["push_subscriptions"] == 0
+          and rstate.db.query_one(
+              "SELECT status FROM outbox WHERE dedupe_key='stale-1'")
+          ["status"] == "failed")
+    check("rotation surfaces push_needs_reenable in settings",
+          rot_settings["push_needs_reenable"] is True)
+    r = TestClient(rot_app).post("/api/push/subscribe", json={"subscription": {
+        "endpoint": "https://push.example.com/sub/new",
+        "keys": {"p256dh": "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+                 "auth": "AAECAwQFBgcICQoLDA0ODw"}}})
+    check("re-subscribe clears push_needs_reenable",
+          r.status_code == 200
+          and TestClient(rot_app).get("/api/settings")
+          .json()["push_needs_reenable"] is False)
+    r = TestClient(rot_app).post("/api/push/subscribe", json={"subscription": {
+        "endpoint": "https://push.example.com/sub/bad",
+        "keys": {"p256dh": "fake", "auth": "fake"}}})
+    check("malformed push subscription rejected 422", r.status_code == 422)
+
+    # Outbox: permanent push failure fails fast (one attempt, no retries).
+    rstate.db.execute(
+        "INSERT INTO outbox(link_id, kind, dedupe_key, payload_json, "
+        "next_attempt_at, created_at) VALUES(NULL, 'push', 'perm-1', ?, "
+        "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        (json.dumps({"subscription_id": 999,
+                     "subscription": {"endpoint": "https://push.example.com/x"},
+                     "notification": {"title": "t"}}),))
+    def bad_sender(sub, payload, key, subject):
+        raise notif.InvalidVapidKey("Stored VAPID private key cannot be loaded")
+    rstate.push_sender = bad_sender
+    asyncio.run(main_mod2.process_outbox(rstate))
+    perm_row = rstate.db.query_one(
+        "SELECT status, attempts FROM outbox WHERE dedupe_key='perm-1'")
+    check("permanent push failure fails fast in outbox",
+          perm_row["status"] == "failed" and perm_row["attempts"] == 1)
+
+    print("== disconnect email ==")
+    # `guided` is verified + provider configured from the section above.
+    gstate = guided.app.state.monitor
+    for dedupe, to_addr in (("disc-1", "guided@gmail.com"),
+                            ("disc-2", "someone-else@gmail.com")):
+        gstate.db.execute(
+            "INSERT INTO outbox(link_id, kind, dedupe_key, payload_json, "
+            "next_attempt_at, created_at) VALUES(NULL, 'email', ?, ?, "
+            "'2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (dedupe, json.dumps({"to": to_addr, "subject": "s",
+                                 "body": "b"})))
+    r = guided.delete("/api/settings/email")
+    body = r.json()
+    check("disconnect email clears address + verification",
+          r.status_code == 200 and body["notification_email"] == ""
+          and body["email_verified"] is False
+          and body["email_setup_state"] == "no_email", r.text[:200])
+    check("disconnect returns guided steps to gmail (provider kept)",
+          body["setup_step"] == "gmail" and body["email_configured"] is True)
+    check("disconnect drops only that address's pending email outbox",
+          body["pending_emails_removed"] == 1
+          and gstate.db.query_one(
+              "SELECT COUNT(*) AS c FROM outbox WHERE dedupe_key='disc-1'")
+          ["c"] == 0
+          and gstate.db.query_one(
+              "SELECT COUNT(*) AS c FROM outbox WHERE dedupe_key='disc-2'")
+          ["c"] == 1)
+    check("disconnect recorded in activity log",
+          any(a["event"] == "email_disconnected"
+              for a in guided.get("/api/activity").json()["activity"]))
+    r = guided.delete("/api/settings/email")
+    check("disconnect with nothing connected is a calm no-op",
+          r.status_code == 200 and r.json()["pending_emails_removed"] == 0)
+    # Reconnect flow works again end to end.
+    guided.post("/api/settings/email", json={"email": "guided@gmail.com"})
+    sink_before = len(sink.messages)
+    r = guided.post("/api/settings/email/send-verification")
+    check("reconnect: verification code sent again", r.status_code == 200)
+    wait_for(lambda: len(sink.messages) == sink_before + 1,
+             desc="reconnect verification email")
+    m = re.search(r"Verification code: (\d{6})", sink.messages[-1])
+    r = guided.post("/api/settings/email/verify", json={"code": m.group(1)})
+    check("reconnect: verify completes setup again",
+          r.status_code == 200 and r.json()["setup_step"] == "done")
+
+    print("== plain 500 handling ==")
+    boom_app = create_app(db_path=os.path.join(tmp, "boom.db"),
+                          start_scheduler=False)
+    @boom_app.get("/api/boom")
+    async def _boom():
+        raise RuntimeError("secret internal detail")
+    boom_client = TestClient(boom_app, raise_server_exceptions=False)
+    r = boom_client.get("/api/boom")
+    check("unhandled API error returns structured internal_error JSON",
+          r.status_code == 500
+          and r.json()["detail"]["code"] == "internal_error"
+          and r.json()["code"] == "internal_error"
+          and "Something went wrong on the server" in
+          r.json()["detail"]["message"]
+          and "secret internal detail" not in r.text, r.text[:200])
+    app_js = (ROOT / "app/static/app.js").read_text()
+    index_html = (ROOT / "app/static/index.html").read_text()
+    check("frontend never shows Request failed (500)",
+          "Request failed (" not in app_js
+          and "Something went wrong on the server" in app_js)
+    check("disconnect email buttons present (dashboard + Settings)",
+          "setupDisconnectBtn" in index_html
+          and "disconnectEmailBtn" in index_html
+          and "Disconnect email" in index_html)
+
+    # ------------------------------------------------------------------
+    # QA audit regressions: realistic-input edge cases
+    # ------------------------------------------------------------------
+    print("\n== QA audit edge cases ==")
+    qa_app = create_app(db_path=os.path.join(tmp, "qa.db"),
+                        start_scheduler=False)
+    qa = TestClient(qa_app, raise_server_exceptions=False)
+    r = qa.post("/api/links", json={"url": "https://exa mple.com/"})
+    check("URL with spaces rejected with plain message",
+          r.status_code == 422 and "spaces" in r.text, r.text[:160])
+    r = qa.post("/api/links", json={
+        "title": "বাংলা লিংক টেস্ট",
+        "url": f"http://127.0.0.1:{target.port}/ok?x=1&y=2#frag"})
+    check("Bangla title + port/query/fragment URL accepted",
+          r.status_code == 201
+          and r.json()["display_title"] == "বাংলা লিংক টেস্ট", r.text[:160])
+    r = qa.post("/api/links", json={"url": "https://example.com/" + "a" * 2050})
+    check("over-long URL rejected", r.status_code == 422, r.text[:160])
+    for name, resp in [
+            ("delete missing link 404", qa.delete("/api/links/99999")),
+            ("pin missing link 404",
+             qa.post("/api/links/99999/pin", json={"pinned": True})),
+            ("history missing link 404", qa.get("/api/links/99999/history")),
+            ("import garbage 422",
+             qa.post("/api/import", json={"data": {"links": "nope"}})),
+            ("bulk empty 422", qa.post("/api/links/bulk", json={"text": ""})),
+            ("bad filter 422", qa.get("/api/links?filter=nope"))]:
+        check(name, resp.status_code in (404, 422), resp.text[:160])
+    r = qa.post("/api/import",
+                json={"data": {"links": [1, "x", None, {"url": 123}]}})
+    check("import garbage rows skipped, not crashed",
+          r.status_code == 200 and r.json()["added_count"] == 0, r.text[:200])
+    # Corrupted settings values must not 500 every request.
+    qa_state = qa_app.state.monitor
+    from app.main import set_setting
+    set_setting(qa_state, "interval_seconds", "not-a-number")
+    set_setting(qa_state, "connect_timeout_seconds", "99999")
+    r = qa.get("/api/settings")
+    check("corrupted settings fall back to safe values",
+          r.status_code == 200 and r.json()["interval_seconds"] == 180
+          and r.json()["connect_timeout_seconds"] == 60, r.text[:200])
+    set_setting(qa_state, "interval_seconds", "180")
+    set_setting(qa_state, "connect_timeout_seconds", "5")
+    # Redirect hop to a private address is re-validated and blocked,
+    # even when the first hop was public (SSRF via redirect).
+    import httpx as _httpx
+    from app import checker as _checker
+    real_assert = _checker.assert_public_url
+    calls = {"n": 0}
+    async def fake_assert(url, allow_private=False):
+        calls["n"] += 1
+        if "127.0.0.1" in url:
+            raise UrlValidationError(
+                "Blocked: URL points to a private/local network address.")
+    def handler(request):
+        if "start" in str(request.url):
+            return _httpx.Response(
+                302, headers={"Location": "http://127.0.0.1:9/admin"})
+        return _httpx.Response(200, text="should never reach here")
+    real_client = _httpx.AsyncClient
+    class MockClient(real_client):
+        def __init__(self, *a, **kw):
+            kw["transport"] = _httpx.MockTransport(handler)
+            super().__init__(*a, **kw)
+    _checker.assert_public_url = fake_assert
+    _httpx.AsyncClient = MockClient
+    result = None
+    try:
+        try:
+            result = asyncio.run(_checker.check_url(
+                "https://public.example/start", retries=0))
+        except UrlValidationError as exc:
+            result = _checker.CheckResult(False, None, None, str(exc), "")
+    finally:
+        _checker.assert_public_url = real_assert
+        _httpx.AsyncClient = real_client
+    check("redirect to private IP blocked at hop validation",
+          not result.working and "private" in (result.error or "")
+          and calls["n"] == 2, str(result))
+    # Checker unexpected failure marks link, never raises to caller.
+    from app import main as _main
+    real_check = _main.check_url
+    async def exploding_check(*a, **kw):
+        raise RuntimeError("boom inside checker")
+    _main.check_url = exploding_check
+    try:
+        link_id = qa.get("/api/links").json()["links"][0]["id"]
+        r = qa.post(f"/api/links/{link_id}/check-now")
+    finally:
+        _main.check_url = real_check
+    check("unexpected checker failure -> not-working, no 500",
+          r.status_code == 200 and r.json()["status"] == "not_working"
+          and "retry" in (r.json()["last_error"] or ""), r.text[:200])
+    # Theme: green-to-black+gray, no blue/violet/red aurora orbs.
+    style_css = (ROOT / "app/static/style.css").read_text()
+    login_html = (ROOT / "app/static/login.html").read_text()
+    check("theme has no blue/violet/red orbs",
+          all(s not in style_css + login_html + index_html for s in
+              ("orb-blue", "orb-violet", "orb-red",
+               "rgba(40, 110, 255", "rgba(150, 80, 255")))
+    check("theme base is black/gray with green accent",
+          "--bg: #050606" in style_css and "--green: #22ff88" in style_css
+          and "#050606" in login_html)
 
     print(f"\nALL {len(PASSED)} CHECKS PASSED")
     return 0

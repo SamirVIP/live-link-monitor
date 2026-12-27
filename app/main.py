@@ -91,10 +91,18 @@ class AppState:
 def get_settings(state: AppState) -> dict:
     rows = {r["key"]: r["value"] for r in state.db.query_all("SELECT key, value FROM settings")}
     merged = {**DEFAULT_SETTINGS, **rows}
+    def _num(key, cast, lo, hi):
+        # A corrupted/hand-edited setting must never 500 every request:
+        # fall back to the default, clamped to the allowed range.
+        try:
+            return max(lo, min(hi, cast(merged[key])))
+        except (TypeError, ValueError):
+            return cast(DEFAULT_SETTINGS[key])
     return {
-        "interval_seconds": int(merged["interval_seconds"]),
-        "connect_timeout_seconds": float(merged["connect_timeout_seconds"]),
-        "read_timeout_seconds": float(merged["read_timeout_seconds"]),
+        # Endpoint enforces 30-600; clamp here only against absurd values.
+        "interval_seconds": _num("interval_seconds", int, 1, 86400),
+        "connect_timeout_seconds": _num("connect_timeout_seconds", float, 1, 60),
+        "read_timeout_seconds": _num("read_timeout_seconds", float, 1, 60),
         "monitoring_paused": merged["monitoring_paused"] == "true",
         "notification_email": merged["notification_email"],
         "email_verified": merged["email_verified"] == "true",
@@ -479,19 +487,42 @@ def get_vapid_pair(state: AppState) -> tuple[str, str] | None:
     """Env keys win; otherwise generate once and persist in the DB.
 
     The private key stays server-side (DB/env) and is never sent to the frontend.
+    A stored pair is validated (private key loads + matches public key)
+    before use. The live PEM pair stored before the load_vapid fix IS
+    valid and keeps working — no rotation. Only a genuinely unusable DB
+    pair is regenerated; subscriptions made against the old public key
+    can never receive pushes from the new pair, so they are removed and
+    Settings tells the user to re-enable notifications.
     """
     if state._vapid_cache:
         return state._vapid_cache
     env_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
     env_private = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
     if env_public and env_private:
-        state._vapid_cache = (env_public, env_private)
-        return state._vapid_cache
+        if notifications.vapid_pair_usable(env_public, env_private):
+            state._vapid_cache = (env_public, env_private)
+            return state._vapid_cache
+        log.error("VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY env pair is unusable "
+                  "(private key does not load or does not match public key); "
+                  "falling back to the database pair.")
     db_public = get_raw_setting(state, "vapid_public_key")
     db_private = get_raw_setting(state, "vapid_private_key")
     if db_public and db_private:
-        state._vapid_cache = (db_public, db_private)
-        return state._vapid_cache
+        if notifications.vapid_pair_usable(db_public, db_private):
+            state._vapid_cache = (db_public, db_private)
+            return state._vapid_cache
+        log.error("Stored VAPID keypair is unusable; regenerating it. "
+                  "Existing push subscriptions are stale and will be removed.")
+        state.db.execute("DELETE FROM push_subscriptions")
+        state.db.execute(
+            "UPDATE outbox SET status='failed', claimed_until=NULL, "
+            "last_error='Push key was regenerated; subscription is stale.' "
+            "WHERE kind='push' AND status='pending'")
+        set_setting(state, "push_needs_reenable", "true")
+        set_setting(state, "vapid_rotated_at", iso(utcnow()))
+        log_activity(state, "push_key_rotated",
+                     "Push notification key was regenerated; "
+                     "notifications need re-enabling on each device")
     try:
         public, private = notifications.generate_vapid_pair()
     except Exception:
@@ -542,6 +573,14 @@ async def perform_check(state: AppState, link_id: int) -> dict | None:
                 )
             except UrlValidationError as exc:
                 result = CheckResult(False, None, None, str(exc), url_snapshot)
+            except Exception:
+                # A checker bug must mark the link not-working with a
+                # readable error, never 500 the dashboard/cron or leave
+                # the claim stuck until it expires.
+                log.exception("Unexpected checker failure for link %s", link_id)
+                result = CheckResult(False, None, None,
+                                     "Check failed unexpectedly; will retry.",
+                                     url_snapshot)
     finally:
         state.in_flight.discard(link_id)
 
@@ -816,6 +855,22 @@ async def process_outbox(state: AppState) -> dict:
                                             payload["notification"], pair[1], state.vapid_subject)
             except Exception as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                # Permanent failures must fail fast, not retry for hours
+                # spamming logs: unusable VAPID key / push unavailable, and
+                # key-deserialize errors from any sender path.
+                permanent = isinstance(exc, notifications.PushNotAvailable) or (
+                    row["kind"] == "push" and (
+                        "deserialize" in str(exc).lower()
+                        or "asn.1" in str(exc).lower()
+                        or status_code in (400, 401, 403)))
+                if permanent:
+                    state.db.execute(
+                        "UPDATE outbox SET status='failed', attempts=attempts+1, claimed_until=NULL, last_error=? WHERE id=?",
+                        (str(exc)[:500], row["id"]))
+                    log.error("Outbox %s (%s) permanent failure, not retrying: %s",
+                              row["id"], row["kind"], exc)
+                    failed += 1
+                    continue
                 if row["kind"] == "push" and status_code in (404, 410):
                     # Subscription expired/unsubscribed: delete it, don't retry.
                     sub_id = payload.get("subscription_id")
@@ -1026,6 +1081,20 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
 
     app = FastAPI(title="Live Link Monitor", lifespan=lifespan)
     app.state.monitor = state
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception):
+        # Never leak a bare "Internal Server Error" / stack trace to the
+        # user: log the traceback server-side, return structured JSON the
+        # frontend turns into a plain sentence.
+        log.exception("Unhandled error on %s %s", request.method,
+                      request.url.path)
+        message = ("Something went wrong on the server. Try again; if it "
+                   "keeps happening, tell Muse the time.")
+        return JSONResponse(
+            {"detail": {"code": "internal_error", "message": message},
+             "code": "internal_error"},
+            status_code=500)
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
@@ -1539,6 +1608,10 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
         s.update(database_info())
         s["push_subscriptions"] = state.db.query_one(
             "SELECT COUNT(*) AS c FROM push_subscriptions")["c"]
+        # True after a VAPID key rotation removed stale subscriptions:
+        # Settings tells the user to re-enable notifications per device.
+        s["push_needs_reenable"] = \
+            get_raw_setting(state, "push_needs_reenable") == "true"
         s["auth_required"] = bool(state.site_password)
         s["serverless"] = state.serverless
         return s
@@ -1669,7 +1742,49 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
             set_setting(state, "email_verified", "false")
             set_setting(state, "email_verify_token_hash", "")
             set_setting(state, "email_verify_code_hash", "")
+            set_setting(state, "email_verify_expires", "")
         return settings_payload()
+
+    @app.delete("/api/settings/email")
+    async def disconnect_email():
+        """Disconnect the notification Gmail (Samir's request).
+
+        Clears the address + verification state and drops pending email
+        outbox rows addressed to it, so no queued alert goes to a Gmail
+        the user just disconnected. The Resend API key, links and history
+        are untouched — removing the key is its own separate option.
+        Guided steps fall back to Step 2 (or Step 1 if no key/provider).
+        """
+        email = get_settings(state)["notification_email"]
+        set_setting(state, "notification_email", "")
+        set_setting(state, "email_verified", "false")
+        set_setting(state, "email_verify_token_hash", "")
+        set_setting(state, "email_verify_code_hash", "")
+        set_setting(state, "email_verify_expires", "")
+        removed = 0
+        if email:
+            for row in state.db.query_all(
+                    "SELECT id, payload_json FROM outbox "
+                    "WHERE kind='email' AND status='pending'"):
+                try:
+                    payload = json.loads(row["payload_json"])
+                except (TypeError, ValueError):
+                    continue
+                if payload.get("to") == email:
+                    state.db.execute("DELETE FROM outbox WHERE id=?",
+                                     (row["id"],))
+                    removed += 1
+            log_activity(state, "email_disconnected",
+                         f"Notification email disconnected ({email})")
+        broadcast(state, {"type": "stats", "stats": compute_stats(state)})
+        payload = settings_payload()
+        payload["ok"] = True
+        payload["message"] = (
+            f"{email} disconnected. Working-link alerts will not be "
+            "emailed until you connect a Gmail again."
+            if email else "No notification email was connected.")
+        payload["pending_emails_removed"] = removed
+        return payload
 
     @app.post("/api/settings/email/send-verification")
     async def send_verification(request: Request):
@@ -1782,8 +1897,26 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
     async def push_subscribe(body: PushSubscribeIn):
         sub = body.subscription
         endpoint = sub.get("endpoint", "")
-        if not isinstance(endpoint, str) or not endpoint.startswith("https://"):
-            raise HTTPException(422, "Invalid push subscription.")
+        keys = sub.get("keys") or {}
+        # Validate the subscription keys now, at subscribe time, instead
+        # of storing a malformed subscription that explodes on every
+        # later push send: p256dh is a 65-byte uncompressed P-256 point,
+        # auth is a 16-byte secret, both base64url.
+        def _b64url_len(value) -> int:
+            if not isinstance(value, str) or not value:
+                return -1
+            try:
+                return len(base64.urlsafe_b64decode(
+                    value + "=" * (-len(value) % 4)))
+            except Exception:
+                return -1
+        if (not isinstance(endpoint, str)
+                or not endpoint.startswith("https://")
+                or _b64url_len(keys.get("p256dh")) != 65
+                or _b64url_len(keys.get("auth")) != 16):
+            raise HTTPException(
+                422, "Invalid push subscription. Turn notifications off "
+                     "and on again in your browser, then retry.")
         now = iso(utcnow())
         state.db.execute(
             """INSERT INTO push_subscriptions(endpoint, subscription_json, created_at, updated_at)
@@ -1791,6 +1924,9 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
                ON CONFLICT(endpoint) DO UPDATE SET subscription_json=excluded.subscription_json,
                updated_at=excluded.updated_at""",
             (endpoint, json.dumps(sub), now, now))
+        # A fresh subscription against the current key ends any
+        # post-rotation "please re-enable" state.
+        set_setting(state, "push_needs_reenable", "false")
         return {"ok": True, "subscriptions": settings_payload()["push_subscriptions"]}
 
     @app.delete("/api/push/subscribe")

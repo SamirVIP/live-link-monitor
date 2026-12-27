@@ -79,6 +79,9 @@ def validate_url_syntax(url: str) -> str:
         raise UrlValidationError("URL is required.")
     if len(url) > 2048:
         raise UrlValidationError("URL is too long (max 2048 characters).")
+    if any(c.isspace() or ord(c) < 32 for c in url):
+        raise UrlValidationError(
+            "URL contains spaces. Copy the full link without spaces.")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise UrlValidationError("Only http:// and https:// URLs are supported.")
@@ -90,6 +93,10 @@ def validate_url_syntax(url: str) -> str:
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # NOTE: is_site_local exists only on IPv6Address — touching it on an
+    # IPv4Address raises AttributeError, which 500'd adding ANY public
+    # IPv4 link live (2026-12-28). Guard it by type. Every other flag
+    # used here exists on both address classes (verified in tests).
     return (
         ip.is_loopback
         or ip.is_private
@@ -97,7 +104,7 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
-        or ip.is_site_local
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
         or not ip.is_global
     )
 
@@ -109,16 +116,19 @@ async def assert_public_url(url: str, allow_private: bool) -> None:
         return
     parsed = urlparse(url)
     host = parsed.hostname or ""
-    # Literal IP in the URL: check directly, no DNS needed.
+    # Literal IP in the URL: check directly, no DNS needed. The try only
+    # wraps ip_address() itself — UrlValidationError is a ValueError
+    # subclass, so raising it inside the try would be swallowed here.
     try:
         ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None  # not a literal IP; resolve below
+    if ip is not None:
         if _is_blocked_ip(ip):
             raise UrlValidationError(
                 "Blocked: URL points to a private/local network address."
             )
         return
-    except ValueError:
-        pass  # not a literal IP; resolve below
     if host.lower() in ("localhost",) or host.lower().endswith(".local"):
         raise UrlValidationError("Blocked: URL points to a private/local network address.")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
