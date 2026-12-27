@@ -1,0 +1,191 @@
+"""Email (Resend API preferred, SMTP fallback) and Web Push delivery.
+
+Credentials come ONLY from environment variables on the server
+(RESEND_API_KEY / SMTP_*). Nothing here is ever sent to the frontend except
+the VAPID *public* key (public by design) and which email provider is
+active — never a key or password.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import smtplib
+import ssl
+from email.message import EmailMessage
+
+
+class EmailNotConfigured(RuntimeError):
+    pass
+
+
+class PushNotAvailable(RuntimeError):
+    pass
+
+
+def smtp_config() -> dict | None:
+    host = os.environ.get("SMTP_HOST", "").strip()
+    username = os.environ.get("SMTP_USERNAME", "").strip()
+    password = os.environ.get("SMTP_PASSWORD", "")
+    if not host or not username or not password:
+        return None
+    return {
+        "host": host,
+        "port": int(os.environ.get("SMTP_PORT", "587")),
+        "username": username,
+        "password": password,
+        "from": os.environ.get("SMTP_FROM", "").strip() or username,
+        "use_ssl": os.environ.get("SMTP_USE_SSL", "").strip().lower() in ("1", "true", "yes"),
+    }
+
+
+def resend_config() -> dict | None:
+    api_key = os.environ.get("RESEND_API_KEY", "").strip()
+    if not api_key:
+        return None
+    return {
+        "api_key": api_key,
+        "from": os.environ.get("RESEND_FROM", "").strip()
+                or "Live Link Monitor <onboarding@resend.dev>",
+        # Override exists ONLY so tests can point at a local stub server.
+        "api_url": os.environ.get("RESEND_API_URL", "").strip().rstrip("/")
+                   or "https://api.resend.com",
+    }
+
+
+def email_provider() -> str | None:
+    """Active provider: 'resend' wins over 'smtp'; None = not configured."""
+    if resend_config() is not None:
+        return "resend"
+    if smtp_config() is not None:
+        return "smtp"
+    return None
+
+
+def email_provider_label() -> str:
+    return {"resend": "Resend", "smtp": "SMTP (Gmail)"}.get(email_provider(), "Not configured")
+
+
+def send_email(to_address: str, subject: str, body: str, html: str | None = None) -> None:
+    """Send one email via the active provider (Resend preferred, SMTP fallback).
+
+    Raises EmailNotConfigured if neither is set. Provider errors surface
+    with the provider's own message so the UI can show what went wrong.
+    """
+    provider = email_provider()
+    if provider == "resend":
+        _send_via_resend(to_address, subject, body, html)
+        return
+    if provider is None:
+        raise EmailNotConfigured(
+            "Email sending is not configured on the server yet. Set "
+            "RESEND_API_KEY (recommended) or SMTP_HOST / SMTP_USERNAME / "
+            "SMTP_PASSWORD in the server environment (see README)."
+        )
+    _send_via_smtp(to_address, subject, body, html)
+
+
+def _send_via_resend(to_address: str, subject: str, body: str, html: str | None) -> None:
+    import httpx
+
+    cfg = resend_config()
+    payload = {"from": cfg["from"], "to": [to_address], "subject": subject, "text": body}
+    if html:
+        payload["html"] = html
+    try:
+        response = httpx.post(
+            f"{cfg['api_url']}/emails",
+            json=payload,
+            headers={"Authorization": f"Bearer {cfg['api_key']}",
+                     "Content-Type": "application/json"},
+            timeout=20,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Could not reach Resend: {exc.__class__.__name__}") from exc
+    if response.status_code >= 400:
+        message = ""
+        try:
+            data = response.json()
+            message = data.get("message") or data.get("name") or ""
+        except Exception:
+            message = response.text[:200]
+        hint = ""
+        lowered = message.lower()
+        if "onboarding@resend.dev" in lowered or "testing emails" in lowered \
+                or "verify a domain" in lowered or "own email" in lowered:
+            # Resend's shared sender can only mail the account owner.
+            hint = (" Hint: the default onboarding@resend.dev sender can only "
+                    "send to the email address of your own Resend account. "
+                    "Use that same Gmail here, or verify your own domain in "
+                    "Resend and set RESEND_FROM to an address on it.")
+        raise RuntimeError(
+            f"Resend rejected the email (HTTP {response.status_code})"
+            + (f": {message}" if message else "") + hint)
+
+
+def _send_via_smtp(to_address: str, subject: str, body: str, html: str | None) -> None:
+    cfg = smtp_config()
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg["from"]
+    msg["To"] = to_address
+    msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    if cfg["use_ssl"]:
+        with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=30,
+                              context=ssl.create_default_context()) as server:
+            server.login(cfg["username"], cfg["password"])
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(cfg["host"], cfg["port"], timeout=30) as server:
+            server.ehlo()
+            # Local test sinks may not offer STARTTLS; only upgrade if offered.
+            # Real providers (Gmail) always offer it, so mail stays encrypted.
+            if server.has_extn("starttls"):
+                server.starttls(context=ssl.create_default_context())
+                server.ehlo()
+            server.login(cfg["username"], cfg["password"])
+            server.send_message(msg)
+
+
+def working_email_body(title: str, url: str, first_detected_bdt: str) -> str:
+    """Plain-text working alert (kept for compatibility; see email_templates)."""
+    from .email_templates import working_email
+
+    return working_email(title, url, None, None, first_detected_bdt)[1]
+
+
+# ---------------------------------------------------------------- VAPID / Push
+
+def generate_vapid_pair() -> tuple[str, str]:
+    """Return (public_key_b64url, private_key_pem)."""
+    from cryptography.hazmat.primitives import serialization
+    from py_vapid import Vapid
+
+    vapid = Vapid()
+    vapid.generate_keys()
+    raw_public = vapid.public_key.public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    public_b64 = base64.urlsafe_b64encode(raw_public).decode().rstrip("=")
+    private_pem = vapid.private_pem().decode()
+    return public_b64, private_pem
+
+
+def send_push(subscription: dict, payload: dict, vapid_private_key: str,
+              vapid_subject: str) -> None:
+    """Send one Web Push message. Raises WebPushException on push-service errors
+    (caller deletes the subscription on 404/410)."""
+    try:
+        from pywebpush import webpush
+    except ImportError as exc:  # pragma: no cover
+        raise PushNotAvailable("pywebpush is not installed on the server.") from exc
+    webpush(
+        subscription_info=subscription,
+        data=json.dumps(payload),
+        vapid_private_key=vapid_private_key,
+        vapid_claims={"sub": vapid_subject},
+        timeout=20,
+    )

@@ -1,0 +1,905 @@
+"use strict";
+/* Live Link Monitor frontend.
+   Every icon is hand-coded inline SVG (no emoji anywhere). One reusable
+   icon(name) helper with consistent stroke, rounded caps, currentColor. */
+const $ = (id) => document.getElementById(id);
+
+const ICONS = {
+  pin: '<path d="M9 4h6"/><path d="M10 4v6l-2.5 3h9L14 10V4"/><path d="M12 13v7"/>',
+  settings: '<path d="M17.9 10.0 L18.1 10.9 L20.7 10.9 L20.7 13.1 L18.1 13.1 L17.9 14.0 L17.5 14.8 L17.1 15.5 L19.0 17.4 L17.4 19.0 L15.5 17.1 L14.8 17.5 L14.0 17.9 L13.1 18.1 L13.1 20.7 L10.9 20.7 L10.9 18.1 L10.0 17.9 L9.2 17.5 L8.5 17.1 L6.6 19.0 L5.0 17.4 L6.9 15.5 L6.5 14.8 L6.1 14.0 L5.9 13.1 L3.3 13.1 L3.3 10.9 L5.9 10.9 L6.1 10.0 L6.5 9.2 L6.9 8.5 L5.0 6.6 L6.6 5.0 L8.5 6.9 L9.2 6.5 L10.0 6.1 L10.9 5.9 L10.9 3.3 L13.1 3.3 L13.1 5.9 L14.0 6.1 L14.8 6.5 L15.5 6.9 L17.4 5.0 L19.0 6.6 L17.1 8.5 L17.5 9.2 Z"/><circle cx="12" cy="12" r="3"/>',
+  bell: '<path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 8-2.5 8h17S18 15 18 9"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.6 3.6a2.1 2.1 0 0 1 3 3L7.5 18.7 3.5 20l1.3-4Z"/>',
+  trash: '<path d="M3.5 6h17"/><path d="M8.5 6V4.5A1.5 1.5 0 0 1 10 3h4a1.5 1.5 0 0 1 1.5 1.5V6"/><path d="M18.5 6l-.9 13a2 2 0 0 1-2 1.8H8.4a2 2 0 0 1-2-1.8L5.5 6"/><path d="M10 11v6M14 11v6"/>',
+  reset: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/>',
+  refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1L20.5 8.5"/><path d="M20.5 3.5v5h-5"/>',
+  copy: '<rect x="9" y="9" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/>',
+  external: '<path d="M18.5 13.5v5A2.5 2.5 0 0 1 16 21H5.5A2.5 2.5 0 0 1 3 18.5v-10A2.5 2.5 0 0 1 5.5 6h5"/><path d="M14.5 3.5h6v6"/><path d="M20.5 3.5 11 13"/>',
+  pause: '<path d="M9 5v14M15 5v14"/>',
+  play: '<path d="M7 4.5v15l12-7.5Z"/>',
+  check: '<path d="M20 6.5 9.5 17 4 11.5"/>',
+  alert: '<path d="M12 3.5 22 20H2Z"/><path d="M12 10v4.5"/><path d="M12 17.6v.1"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/>',
+  tag: '<path d="M20.6 13.4 11 3.8A2 2 0 0 0 9.6 3.2H4.5a1.3 1.3 0 0 0-1.3 1.3v5.1c0 .5.2 1 .6 1.4l9.6 9.6a2 2 0 0 0 2.8 0l4.4-4.4a2 2 0 0 0 0-2.8Z"/><circle cx="7.8" cy="7.8" r="1.1"/>',
+  history: '<path d="M3.5 12a8.5 8.5 0 1 1 2.5 6"/><path d="M3.5 12H8M3.5 12l2.6-3.4"/><path d="M12 8v4.5l3 1.8"/>',
+  download: '<path d="M12 3.5v11"/><path d="m6.5 10 5.5 5.5L17.5 10"/><path d="M4 20.5h16"/>',
+  upload: '<path d="M12 14.5v-11"/><path d="m6.5 8 5.5-5.5L17.5 8"/><path d="M4 20.5h16"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/>',
+  chevron: '<path d="m6 9.5 6 6 6-6"/>',
+  activity: '<path d="M2.5 12h4l2.5-7 4.5 14 2.5-7h5.5"/>',
+  chart: '<path d="M4 20.5h16"/><path d="M7.5 20.5v-6M12 20.5V6M16.5 20.5v-9"/>',
+  mail: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/>',
+  shield: '<path d="M12 21.5s7.5-3.6 7.5-9.5V5.6L12 2.8 4.5 5.6V12c0 5.9 7.5 9.5 7.5 9.5Z"/><path d="m9 11.8 2.2 2.2 3.8-4"/>',
+  clock: '<circle cx="12" cy="12" r="8.8"/><path d="M12 7.5V12l3.2 2"/>',
+  link: '<path d="M10 14.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.5 1.5"/><path d="M14 9.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.5-1.5"/>',
+  layers: '<path d="m12 3.5 9 4.8-9 4.8-9-4.8Z"/><path d="m3.6 12.8 8.4 4.5 8.4-4.5"/><path d="m3.6 17 8.4 4.5 8.4-4.5"/>',
+  volume: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5Z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.2 6.8a7.4 7.4 0 0 1 0 10.4"/>',
+  eye: '<path d="M2.8 12S6 5.5 12 5.5 21.2 12 21.2 12 18 18.5 12 18.5 2.8 12 2.8 12Z"/><circle cx="12" cy="12" r="3"/>',
+  zap: '<path d="M13 2.8 4.5 13.5H11L9.8 21.2 18.5 10H12Z"/>',
+  note: '<path d="M6 3.5h9L19.5 8v12.5h-13.5Z"/><path d="M14.5 3.5V8.5h5"/><path d="M9 13h6.5M9 16.8h6.5"/>',
+  star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8Z"/>',
+  globe: '<circle cx="12" cy="12" r="8.8"/><path d="M3.2 12h17.6"/><path d="M12 3.2c2.4 2.4 3.6 5.4 3.6 8.8s-1.2 6.4-3.6 8.8c-2.4-2.4-3.6-5.4-3.6-8.8S9.6 5.6 12 3.2Z"/>',
+};
+function icon(name, cls = "") {
+  return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+function hydrateIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((el) => {
+    el.innerHTML = icon(el.dataset.icon);
+    el.classList.add("icon-slot");
+  });
+}
+
+const state = {
+  links: [], stats: null, filter: "all", sort: "priority", search: "", tag: "",
+  tags: [], knownStatus: new Map(), firstLoad: true, settings: null,
+  nextCheckIn: null, expanded: new Set(), historyCache: new Map(),
+  userInteracted: false, setupDismissed: false,
+};
+try { state.setupDismissed = sessionStorage.getItem("llm-setup-later") === "1"; } catch (_) {}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+let toastTimer;
+function toast(msg, kind = "info") {
+  const el = $("toast");
+  const iconName = kind === "success" ? "check" : kind === "error" ? "alert" : "bell";
+  el.innerHTML = `${icon(iconName, kind === "success" ? "ic-green" : kind === "error" ? "ic-red" : "")}<span>${esc(msg)}</span>`;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 4600);
+}
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (res.status === 401) { location.href = "/login"; throw new Error("Login required"); }
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}
+
+/* ---------------- celebration: coded confetti + WebAudio chime ---------------- */
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function confetti() {
+  if (reducedMotion) return;
+  const canvas = $("confetti");
+  const ctx = canvas.getContext("2d");
+  canvas.width = innerWidth; canvas.height = innerHeight;
+  canvas.classList.remove("hidden");
+  const colors = ["#22ff88", "#5cffab", "#ffffff", "#7dd3fc", "#a78bfa", "#ffd166"];
+  const parts = Array.from({ length: 130 }, () => ({
+    x: Math.random() * canvas.width,
+    y: -30 - Math.random() * canvas.height * 0.35,
+    w: 6 + Math.random() * 7, h: 8 + Math.random() * 9,
+    vy: 2.4 + Math.random() * 3.4, vx: -1.4 + Math.random() * 2.8,
+    rot: Math.random() * Math.PI, vr: -0.12 + Math.random() * 0.24,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    circle: Math.random() < 0.35,
+  }));
+  const started = performance.now();
+  (function frame(now) {
+    const elapsed = now - started;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const p of parts) {
+      p.x += p.vx + Math.sin((elapsed / 300) + p.rot) * 0.7;
+      p.y += p.vy; p.rot += p.vr;
+      ctx.save();
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      ctx.globalAlpha = Math.max(0, 1 - elapsed / 2600);
+      ctx.fillStyle = p.color;
+      if (p.circle) { ctx.beginPath(); ctx.arc(0, 0, p.w / 2, 0, 7); ctx.fill(); }
+      else ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    }
+    if (elapsed < 2600) requestAnimationFrame(frame);
+    else { ctx.clearRect(0, 0, canvas.width, canvas.height); canvas.classList.add("hidden"); }
+  })(started);
+}
+let audioCtx = null;
+function chime() {
+  if (!state.settings || !state.settings.sound_enabled || !state.userInteracted) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const notes = [659.25, 783.99, 987.77, 1318.51]; // E5 G5 B5 E6
+    notes.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine"; osc.frequency.value = freq;
+      const t = audioCtx.currentTime + i * 0.13;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t); osc.stop(t + 0.6);
+    });
+  } catch (_) {}
+}
+["pointerdown", "keydown"].forEach((ev) =>
+  addEventListener(ev, () => { state.userInteracted = true; }, { once: true }));
+
+/* ---------------- rendering ---------------- */
+function intervalText(sec) {
+  if (sec < 60) return `${sec} seconds`;
+  const m = sec / 60;
+  return `${Number.isInteger(m) ? m : m.toFixed(1)} minute${m === 1 ? "" : "s"}`;
+}
+function countdownText(sec) {
+  if (sec <= 0) return "due now";
+  if (sec < 60) return `in ${sec}s`;
+  return `in ${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
+}
+function renderStats() {
+  const s = state.stats;
+  if (!s) return;
+  $("statTotal").textContent = s.total;
+  $("statWorking").textContent = s.working;
+  $("statNotWorking").textContent = s.not_working;
+  $("statPinned").textContent = s.pinned;
+  $("statChecking").textContent = s.currently_checking;
+  $("statWorkingToday").textContent = s.working_today ?? "–";
+  $("statAvgResponse").textContent =
+    s.avg_response_ms === null || s.avg_response_ms === undefined ? "–" : `${s.avg_response_ms} ms`;
+  $("statSuccessRate").textContent =
+    s.success_rate === null || s.success_rate === undefined ? "–" : `${s.success_rate}%`;
+  $("brandDot").classList.toggle("paused", !s.monitoring_active);
+  state.nextCheckIn = s.next_check_in_seconds;
+  renderMonitorLine();
+}
+function renderMonitorLine() {
+  const s = state.stats;
+  if (!s) return;
+  if (!s.monitoring_active) {
+    $("monitorLine").textContent = "Monitoring paused";
+  } else if (state.nextCheckIn !== null && s.not_working > 0) {
+    $("monitorLine").textContent =
+      `Monitoring active · every ${intervalText(s.interval_seconds)} · next check ${countdownText(state.nextCheckIn)} · BDT`;
+  } else {
+    $("monitorLine").textContent =
+      `Monitoring active · every ${intervalText(s.interval_seconds)} · BDT`;
+  }
+}
+setInterval(() => {
+  if (state.nextCheckIn !== null && state.nextCheckIn > 0) state.nextCheckIn -= 1;
+  renderMonitorLine();
+  document.querySelectorAll("[data-countdown]").forEach((el) => {
+    let sec = Number(el.dataset.countdown);
+    if (sec > 0) { sec -= 1; el.dataset.countdown = sec; }
+    el.textContent = `Next check ${countdownText(sec)}`;
+  });
+}, 1000);
+
+function avatarHtml(link) {
+  let host = link.url, origin = "";
+  try { const u = new URL(link.url); host = u.hostname; origin = u.origin; } catch (_) {}
+  let hash = 0;
+  for (const ch of host) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+  const letter = (host.replace(/^www\./, "").match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
+  return `<div class="avatar" style="background:linear-gradient(145deg,hsl(${hash} 85% 55%),hsl(${(hash + 55) % 360} 85% 42%))" aria-hidden="true">
+    <span>${esc(letter)}</span>
+    ${origin ? `<img src="${esc(origin)}/favicon.ico" alt="" loading="lazy" onerror="this.remove()">` : ""}
+  </div>`;
+}
+
+function sparklineHtml(history) {
+  const points = [...history].reverse()
+    .filter((h) => h.response_ms !== null && h.response_ms !== undefined);
+  if (points.length < 2) return "";
+  const w = 320, h = 64, pad = 6;
+  const max = Math.max(...points.map((p) => p.response_ms), 1);
+  const coords = points.map((p, i) => [
+    pad + (i / (points.length - 1)) * (w - pad * 2),
+    h - pad - (p.response_ms / max) * (h - pad * 2),
+  ]);
+  const line = coords.map((c) => c.map((n) => n.toFixed(1)).join(",")).join(" ");
+  const dots = coords.map((c, i) =>
+    `<circle cx="${c[0].toFixed(1)}" cy="${c[1].toFixed(1)}" r="3"
+      class="${points[i].working ? "spark-ok" : "spark-bad"}"/>`).join("");
+  return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <polyline points="${line}"/>${dots}</svg>`;
+}
+
+function detailsHtml(link) {
+  const data = state.historyCache.get(link.id);
+  if (!data) return '<div class="details"><p class="muted">Loading history…</p></div>';
+  const s = data.summary;
+  const recent = data.history.slice(0, 8).map((h) => `
+    <li>
+      <span class="hist-dot ${h.working ? "ok" : "bad"}"></span>
+      <span class="hist-when">${esc(h.checked_bdt || "")}</span>
+      <span class="hist-what">${h.working ? "Working" : "Not working"}${
+        h.http_status ? ` · HTTP ${esc(h.http_status)}` : ""}${
+        h.response_ms !== null && h.response_ms !== undefined ? ` · ${esc(h.response_ms)} ms` : ""}${
+        h.error ? ` · ${esc(h.error)}` : ""}</span>
+    </li>`).join("");
+  return `<div class="details">
+    <div class="details-grid">
+      <div><dt>Success rate</dt><dd>${s.success_rate === null ? "–" : `${s.success_rate}%`}</dd></div>
+      <div><dt>Total checks</dt><dd>${esc(s.total_checks)}</dd></div>
+      <div><dt>Successful</dt><dd>${esc(s.successful_checks)}</dd></div>
+      <div><dt>Avg response</dt><dd>${s.avg_response_ms === null ? "–" : `${s.avg_response_ms} ms`}</dd></div>
+    </div>
+    ${sparklineHtml(data.history)}
+    ${recent ? `<ul class="history-list">${recent}</ul>`
+             : '<p class="muted">No checks recorded yet.</p>'}
+  </div>`;
+}
+
+function cardHtml(link) {
+  const working = link.status === "working";
+  const badge = link.currently_checking
+    ? `<span class="badge checking"><span class="badge-dot"></span>CHECKING</span>`
+    : link.paused
+      ? `<span class="badge paused">${icon("pause", "ic-sm")}PAUSED</span>`
+      : working
+        ? `<span class="badge working"><span class="badge-dot"></span>WORKING</span>`
+        : `<span class="badge not-working"><span class="badge-dot"></span>NOT WORKING</span>`;
+  const meta = [];
+  meta.push(`<div><dt>${icon("clock", "ic-sm")} Last checked</dt><dd>${esc(link.last_checked_bdt || "Not checked yet")}</dd></div>`);
+  if (link.first_working_bdt)
+    meta.push(`<div><dt>${icon("check", "ic-sm")} First working</dt><dd>${esc(link.first_working_bdt)}</dd></div>`);
+  if (link.http_status !== null && link.http_status !== undefined)
+    meta.push(`<div><dt>${icon("globe", "ic-sm")} HTTP status</dt><dd>${esc(link.http_status)}</dd></div>`);
+  if (link.response_ms !== null && link.response_ms !== undefined)
+    meta.push(`<div><dt>${icon("zap", "ic-sm")} Response time</dt><dd>${esc(link.response_ms)} ms</dd></div>`);
+  if (link.last_error)
+    meta.push(`<div><dt>${icon("alert", "ic-sm")} Last error</dt><dd class="error">${esc(link.last_error)}</dd></div>`);
+  meta.push(`<div><dt>${icon("activity", "ic-sm")} Checks</dt><dd>${esc(link.check_count)}</dd></div>`);
+  if (!working && !link.paused && link.next_check_in_seconds !== null
+      && link.next_check_in_seconds !== undefined && !link.currently_checking)
+    meta.push(`<div><dt>${icon("refresh", "ic-sm")} Next check</dt>
+      <dd data-countdown="${esc(link.next_check_in_seconds)}">Next check ${countdownText(link.next_check_in_seconds)}</dd></div>`);
+
+  const tags = (link.tags || []).map((t) =>
+    `<button type="button" class="chip" data-tag="${esc(t)}">${icon("tag", "ic-sm")}${esc(t)}</button>`).join("");
+  const expanded = state.expanded.has(link.id);
+  return `
+  <article class="card glass ${working ? "working" : "not-working"}${link.paused ? " is-paused" : ""}" data-id="${link.id}">
+    <div class="card-head">
+      ${avatarHtml(link)}
+      <div class="card-titlewrap">
+        <h3 class="card-title">${link.pinned ? icon("pin", "ic-pin") : ""}${esc(link.display_title)}</h3>
+        <div class="card-url"><a href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${esc(link.url)}</a></div>
+        ${tags ? `<div class="chips">${tags}</div>` : ""}
+        ${link.note ? `<p class="card-note">${icon("note", "ic-sm")} ${esc(link.note)}</p>` : ""}
+      </div>
+      ${badge}
+    </div>
+    <dl class="meta">${meta.join("")}</dl>
+    ${expanded ? detailsHtml(link) : ""}
+    <div class="card-actions">
+      <button class="pill-btn ${link.pinned ? "pinned-on" : ""}" data-act="pin">
+        ${icon("pin")}${link.pinned ? "Pinned" : "Pin"}</button>
+      ${working
+        ? `<button class="pill-btn" data-act="reset">${icon("reset")}Reset / reactivate</button>`
+        : `<button class="pill-btn" data-act="check" ${link.currently_checking || link.paused ? "disabled" : ""}>${icon("refresh")}Check now</button>`}
+      <button class="pill-btn" data-act="pause">
+        ${icon(link.paused ? "play" : "pause")}${link.paused ? "Resume" : "Pause"}</button>
+      <button class="pill-btn" data-act="copy">${icon("copy")}Copy URL</button>
+      <a class="pill-btn" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${icon("external")}Open</a>
+      <button class="pill-btn" data-act="details">${icon("chart")}Details ${icon("chevron", expanded ? "ic-flip" : "")}</button>
+      <button class="pill-btn" data-act="edit">${icon("edit")}Edit</button>
+      <button class="pill-btn danger" data-act="delete">${icon("trash")}Delete</button>
+    </div>
+  </article>`;
+}
+function renderLinks() {
+  $("cards").innerHTML = state.links.map(cardHtml).join("");
+  $("empty").classList.toggle("hidden", state.links.length > 0);
+  renderTagBar();
+}
+function renderTagBar() {
+  const bar = $("tagBar");
+  if (!state.tags.length) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  bar.classList.remove("hidden");
+  bar.innerHTML =
+    `<button type="button" class="chip ${state.tag === "" ? "chip-on" : ""}" data-tag="">${icon("tag", "ic-sm")}All tags</button>` +
+    state.tags.map((t) =>
+      `<button type="button" class="chip ${state.tag.toLowerCase() === t.tag.toLowerCase() ? "chip-on" : ""}"
+        data-tag="${esc(t.tag)}">${icon("tag", "ic-sm")}${esc(t.tag)} <span class="chip-count">${t.count}</span></button>`).join("");
+}
+$("tagBar").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-tag]");
+  if (!btn) return;
+  state.tag = btn.dataset.tag;
+  refresh().catch(() => {});
+});
+$("cards").addEventListener("click", (e) => {
+  const chip = e.target.closest("button.chip[data-tag]");
+  if (chip) { state.tag = chip.dataset.tag; refresh().catch(() => {}); }
+});
+
+/* ---------------- Gmail setup card + settings sync ---------------- */
+function renderEmailSetup() {
+  const s = state.settings;
+  const card = $("emailSetupCard");
+  if (!s) { card.classList.add("hidden"); return; }
+  const verified = s.email_setup_state === "verified";
+  if (verified) {
+    card.classList.remove("hidden");
+    $("setupForm").classList.add("hidden");
+    $("setupDone").classList.remove("hidden");
+    $("setupLaterBtn").classList.add("hidden");
+    $("setupTitle").textContent = "Email alerts are on";
+    $("setupText").innerHTML =
+      `When any link turns <strong class="green">WORKING</strong>, the alert email goes to your Gmail.`;
+    $("setupDoneText").textContent =
+      `Email alerts on — sending to ${s.notification_email}`;
+    return;
+  }
+  if (state.setupDismissed) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  $("setupForm").classList.remove("hidden");
+  $("setupDone").classList.add("hidden");
+  $("setupLaterBtn").classList.remove("hidden");
+  $("setupTitle").textContent = "Get notified on Gmail";
+  $("setupText").innerHTML =
+    `Tell us your Gmail address. The moment any monitored link turns
+     <strong class="green">WORKING</strong>, we send the alert email straight
+     to that Gmail — even when this page is closed.`;
+  if (s.notification_email && document.activeElement !== $("setupEmail"))
+    $("setupEmail").value = s.notification_email;
+  if (s.email_setup_state === "pending_verification") {
+    $("setupCodeRow").classList.remove("hidden");
+    if (!$("setupStatus").textContent)
+      $("setupStatus").textContent =
+        `We sent a 6-digit code to ${s.notification_email}. Enter it to finish.`;
+  }
+  if (!s.email_configured) {
+    $("setupStatus").textContent =
+      "Email sending is not configured on the server yet. Set RESEND_API_KEY " +
+      "(recommended) or the SMTP settings in the server environment, then " +
+      "come back here — your Gmail can be saved now and verified after.";
+  }
+}
+function validEmail(value) {
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value.trim());
+}
+async function sendVerificationFlow(emailInput, statusEl) {
+  const email = emailInput.value.trim();
+  if (!validEmail(email)) {
+    statusEl.textContent = "Enter a valid Gmail address, like yourname@gmail.com.";
+    emailInput.focus();
+    return false;
+  }
+  await api("/api/settings/email", { method: "POST", body: JSON.stringify({ email }) });
+  const r = await api("/api/settings/email/send-verification", { method: "POST" });
+  statusEl.textContent = r.message + " Enter the 6-digit code from that email.";
+  return true;
+}
+$("setupSendBtn").addEventListener("click", async () => {
+  const btn = $("setupSendBtn");
+  btn.disabled = true;
+  try {
+    if (await sendVerificationFlow($("setupEmail"), $("setupStatus"))) {
+      $("setupCodeRow").classList.remove("hidden");
+      $("setupCode").focus();
+    }
+    await loadSettings();
+  } catch (err) { $("setupStatus").textContent = err.message; }
+  btn.disabled = false;
+});
+$("setupVerifyBtn").addEventListener("click", async () => {
+  try {
+    renderSettings(await api("/api/settings/email/verify", { method: "POST",
+      body: JSON.stringify({ code: $("setupCode").value }) }));
+    toast("Gmail verified — working-link alerts will be emailed to you.", "success");
+    confetti(); chime();
+  } catch (err) { $("setupStatus").textContent = err.message; }
+});
+$("setupLaterBtn").addEventListener("click", () => {
+  state.setupDismissed = true;
+  try { sessionStorage.setItem("llm-setup-later", "1"); } catch (_) {}
+  renderEmailSetup();
+});
+$("setupChangeBtn").addEventListener("click", async () => {
+  $("settingsBackdrop").classList.remove("hidden");
+  try { await loadSettings(); } catch (err) { toast(err.message, "error"); }
+  $("setEmail").focus();
+});
+$("setupTestBtn").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/settings/email/test", { method: "POST" });
+    toast(r.message, "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+
+/* ---------------- notifications (page open) ---------------- */
+function notifyWorking(link) {
+  toast(`${link.display_title} is now WORKING!`, "success");
+  confetti();
+  chime();
+  if ("Notification" in window && Notification.permission === "granted") {
+    const n = new Notification("Your link is now WORKING!", {
+      body: `${link.display_title}\n${link.url}`,
+      tag: `link-working-${link.id}`,
+      icon: "/favicon.svg",
+    });
+    n.onclick = () => { window.focus(); n.close(); };
+  }
+}
+function observeTransitions(links) {
+  for (const link of links) {
+    const prev = state.knownStatus.get(link.id);
+    if (!state.firstLoad && prev === "not_working" && link.status === "working") {
+      notifyWorking(link);
+    }
+    state.knownStatus.set(link.id, link.status);
+  }
+  state.firstLoad = false;
+}
+
+/* ---------------- data loading: SSE + polling fallback ---------------- */
+async function refresh() {
+  const params = new URLSearchParams({
+    search: state.search, filter: state.filter, sort: state.sort, tag: state.tag,
+  });
+  const data = await api(`/api/links?${params}`);
+  state.links = data.links;
+  state.stats = data.stats;
+  state.tags = data.tags || [];
+  observeTransitions(data.links);
+  renderLinks();
+  renderStats();
+}
+let refreshQueued = false;
+function queueRefresh() {
+  if (refreshQueued) return;
+  refreshQueued = true;
+  setTimeout(async () => {
+    refreshQueued = false;
+    try { await refresh(); } catch (_) {}
+  }, 250);
+}
+function connectEvents() {
+  if (!("EventSource" in window)) return;
+  const es = new EventSource("/api/events");
+  es.onmessage = (ev) => {
+    try {
+      const event = JSON.parse(ev.data);
+      if (event.type === "link_working" && event.link) {
+        const prev = state.knownStatus.get(event.link.id);
+        state.knownStatus.set(event.link.id, "working");
+        state.historyCache.delete(event.link.id);
+        if (!state.firstLoad && prev !== "working") notifyWorking(event.link);
+      }
+      if (event.link) state.historyCache.delete(event.link.id);
+      queueRefresh();
+    } catch (_) {}
+  };
+  es.onerror = () => { /* browser auto-reconnects; polling covers gaps */ };
+}
+setInterval(() => { refresh().catch(() => {}); }, 5000);
+
+/* ---------------- actions ---------------- */
+$("addForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("addBtn");
+  btn.disabled = true;
+  try {
+    await api("/api/links", {
+      method: "POST",
+      body: JSON.stringify({
+        title: $("addTitle").value, url: $("addUrl").value,
+        tags: $("addTags").value, note: $("addNote").value,
+      }),
+    });
+    $("addTitle").value = ""; $("addUrl").value = "";
+    $("addTags").value = ""; $("addNote").value = "";
+    toast("Link added — first check starting…", "success");
+    await refresh();
+  } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
+});
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+    return ok;
+  }
+}
+
+$("cards").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const card = btn.closest(".card");
+  const id = Number(card.dataset.id);
+  const link = state.links.find((l) => l.id === id);
+  try {
+    if (btn.dataset.act === "pin") {
+      await api(`/api/links/${id}/pin`, { method: "POST",
+        body: JSON.stringify({ pinned: !link.pinned }) });
+    } else if (btn.dataset.act === "pause") {
+      await api(`/api/links/${id}/pause`, { method: "POST",
+        body: JSON.stringify({ paused: !link.paused }) });
+      toast(link.paused ? "Monitoring resumed — checking soon." :
+        "Paused — this link will not be checked until you resume it.", "success");
+    } else if (btn.dataset.act === "copy") {
+      toast(await copyText(link.url) ? "URL copied." : "Copy failed — long-press the URL instead.",
+        "success");
+      return;
+    } else if (btn.dataset.act === "details") {
+      if (state.expanded.has(id)) {
+        state.expanded.delete(id);
+      } else {
+        state.expanded.add(id);
+        renderLinks();
+        state.historyCache.set(id, await api(`/api/links/${id}/history`));
+      }
+      renderLinks();
+      return;
+    } else if (btn.dataset.act === "check") {
+      btn.disabled = true;
+      const updated = await api(`/api/links/${id}/check-now`, { method: "POST" });
+      state.historyCache.delete(id);
+      if (updated.status !== "working")
+        toast(`Still not working${updated.last_error ? ": " + updated.last_error : ""}`, "error");
+      // Working case is celebrated by the transition observer / SSE.
+    } else if (btn.dataset.act === "reset") {
+      if (!confirm("Reset this working link? Monitoring will start again and " +
+                   "you'll be notified when it works again.")) return;
+      await api(`/api/links/${id}/reset`, { method: "POST" });
+      state.knownStatus.set(id, "not_working");
+      toast("Link reset — monitoring again.", "success");
+    } else if (btn.dataset.act === "delete") {
+      if (!confirm(`Delete "${link.display_title}"?`)) return;
+      await api(`/api/links/${id}`, { method: "DELETE" });
+      state.knownStatus.delete(id);
+      state.expanded.delete(id);
+      state.historyCache.delete(id);
+      toast("Link deleted.", "success");
+    } else if (btn.dataset.act === "edit") {
+      openEdit(link);
+      return;
+    }
+    await refresh();
+  } catch (err) { toast(err.message, "error"); queueRefresh(); }
+});
+
+$("checkAllBtn").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.innerHTML = `${icon("refresh", "ic-spin")}Checking…`;
+  try {
+    const r = await api("/api/links/check-all", { method: "POST" });
+    toast(r.checked ? `Checked ${r.checked} not-working link${r.checked === 1 ? "" : "s"}.`
+                    : "Nothing to check — every link is working or paused.", "success");
+    await refresh();
+  } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
+  btn.innerHTML = `${icon("refresh")}Check all not-working now`;
+});
+
+/* ---------------- bulk add / activity / import ---------------- */
+function openSheet(id) { $(id).classList.remove("hidden"); }
+function closeSheet(id) { $(id).classList.add("hidden"); }
+[["bulkBtn", "bulkBackdrop"], ["activityBtn", "activityBackdrop"]].forEach(([btn, sheet]) => {
+  $(btn).addEventListener("click", async () => {
+    openSheet(sheet);
+    if (sheet === "activityBackdrop") loadActivity();
+    if (sheet === "bulkBackdrop") $("bulkText").focus();
+  });
+});
+[["bulkClose", "bulkBackdrop"], ["activityClose", "activityBackdrop"],
+ ["settingsClose", "settingsBackdrop"], ["editClose", "editBackdrop"]].forEach(([btn, sheet]) => {
+  $(btn).addEventListener("click", () => closeSheet(sheet));
+  $(sheet).addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeSheet(sheet);
+  });
+});
+$("bulkSubmitBtn").addEventListener("click", async () => {
+  const btn = $("bulkSubmitBtn");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/links/bulk", { method: "POST", body: JSON.stringify({
+      text: $("bulkText").value, tags: $("bulkTags").value }) });
+    const result = $("bulkResult");
+    result.classList.remove("hidden");
+    result.innerHTML =
+      `<p class="bulk-summary">${icon("check", "ic-green")} Added ${r.added_count}` +
+      (r.skipped_count ? ` · ${icon("alert", "ic-red")} Skipped ${r.skipped_count}` : "") + `</p>` +
+      (r.skipped.length
+        ? `<ul>${r.skipped.map((s) =>
+            `<li><code>${esc(s.line)}</code> — ${esc(s.reason)}</li>`).join("")}</ul>`
+        : "");
+    if (r.added_count) { $("bulkText").value = ""; await refresh(); }
+  } catch (err) { toast(err.message, "error"); }
+  btn.disabled = false;
+});
+const ACTIVITY_ICONS = {
+  added: "plus", working: "check", reset: "reset", paused: "pause",
+  resumed: "play", edited: "edit", deleted: "trash",
+  email_verified: "mail", imported: "upload",
+};
+async function loadActivity() {
+  try {
+    const data = await api("/api/activity?limit=60");
+    $("activityList").innerHTML = data.activity.length
+      ? data.activity.map((a) => `
+        <div class="activity-item">
+          <span class="activity-icon ${a.event === "working" ? "is-working" : ""}">${icon(ACTIVITY_ICONS[a.event] || "activity")}</span>
+          <div><p>${esc(a.message)}</p><small>${esc(a.created_bdt || "")}</small></div>
+        </div>`).join("")
+      : '<p class="muted">Nothing yet. Add a link and events will appear here.</p>';
+  } catch (err) { toast(err.message, "error"); }
+}
+$("importBtn").addEventListener("click", () => $("importFile").click());
+$("importFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const r = await api("/api/import", { method: "POST", body: JSON.stringify({ data }) });
+    toast(`Import done: added ${r.added_count}, skipped ${r.skipped_count} (duplicates/invalid).`,
+      "success");
+    await refresh();
+  } catch (err) { toast("Import failed: " + err.message, "error"); }
+});
+
+let searchTimer;
+$("search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { state.search = e.target.value; refresh().catch(() => {}); }, 300);
+});
+$("filterSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-filter]");
+  if (!btn) return;
+  state.filter = btn.dataset.filter;
+  document.querySelectorAll("#filterSeg button").forEach((b) =>
+    b.classList.toggle("active", b === btn));
+  refresh().catch(() => {});
+});
+$("sortSel").addEventListener("change", (e) => {
+  state.sort = e.target.value;
+  refresh().catch(() => {});
+});
+
+/* keyboard shortcuts: / = search, n = new link */
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+            t.tagName === "SELECT" || t.isContentEditable)) return;
+  if (e.key === "/") { e.preventDefault(); $("search").focus(); }
+  else if (e.key.toLowerCase() === "n") { e.preventDefault(); $("addUrl").focus(); }
+});
+
+/* ---------------- edit sheet ---------------- */
+let editingId = null;
+function openEdit(link) {
+  editingId = link.id;
+  $("editTitle").value = link.title || "";
+  $("editUrl").value = link.url;
+  $("editTags").value = (link.tags || []).join(", ");
+  $("editNote").value = link.note || "";
+  openSheet("editBackdrop");
+}
+$("editSaveBtn").addEventListener("click", async () => {
+  try {
+    await api(`/api/links/${editingId}`, { method: "PATCH", body: JSON.stringify({
+      title: $("editTitle").value, url: $("editUrl").value,
+      tags: $("editTags").value, note: $("editNote").value }) });
+    closeSheet("editBackdrop");
+    toast("Saved.", "success");
+    await refresh();
+  } catch (err) { toast(err.message, "error"); }
+});
+
+/* ---------------- settings sheet ---------------- */
+function renderSettings(s) {
+  state.settings = s;
+  $("setPausedToggle").checked = !s.monitoring_paused;
+  $("setInterval").value = s.interval_seconds;
+  $("intervalLabel").textContent = intervalText(s.interval_seconds);
+  $("setConnectTimeout").value = s.connect_timeout_seconds;
+  $("setReadTimeout").value = s.read_timeout_seconds;
+  $("setSoundToggle").checked = s.sound_enabled;
+  if (document.activeElement !== $("setEmail"))
+    $("setEmail").value = s.notification_email || "";
+  $("setEmailEnabled").checked = s.email_enabled;
+  $("logoutBtn").classList.toggle("hidden", !s.auth_required);
+  $("providerStatus").innerHTML = s.email_configured
+    ? `${icon("check", "ic-green")} Email sending is configured on the server via <strong>${esc(s.email_provider_label)}</strong>.`
+    : `${icon("alert", "ic-red")} Email sending is not configured on the server yet. ` +
+      `Set <code>RESEND_API_KEY</code> (recommended) or the <code>SMTP_*</code> ` +
+      `variables in the server environment — see the README. Verification and ` +
+      `email alerts cannot be sent until then.`;
+  $("emailStatus").innerHTML = !s.notification_email
+    ? "No Gmail address saved yet — add yours above so working-link alerts can reach you."
+    : s.email_verified
+      ? `${icon("check", "ic-green")} ${esc(s.notification_email)} is verified. Working-link alerts go to this Gmail.`
+      : `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved but NOT verified yet — alerts stay off until you enter the code.`;
+  renderEmailSetup();
+  updatePushStatus();
+}
+async function loadSettings() {
+  renderSettings(await api("/api/settings"));
+}
+$("settingsBtn").addEventListener("click", async () => {
+  openSheet("settingsBackdrop");
+  try { await loadSettings(); } catch (err) { toast(err.message, "error"); }
+});
+$("setInterval").addEventListener("input", (e) => {
+  $("intervalLabel").textContent = intervalText(Number(e.target.value));
+});
+$("saveSettingsBtn").addEventListener("click", async () => {
+  try {
+    renderSettings(await api("/api/settings", { method: "PUT", body: JSON.stringify({
+      interval_seconds: Number($("setInterval").value),
+      connect_timeout_seconds: Number($("setConnectTimeout").value),
+      read_timeout_seconds: Number($("setReadTimeout").value),
+      monitoring_paused: !$("setPausedToggle").checked,
+    }) }));
+    toast("Monitoring settings saved.", "success");
+    await refresh();
+  } catch (err) { toast(err.message, "error"); }
+});
+$("setSoundToggle").addEventListener("change", async (e) => {
+  try {
+    renderSettings(await api("/api/settings", { method: "PUT",
+      body: JSON.stringify({ sound_enabled: e.target.checked }) }));
+    if (e.target.checked) { state.userInteracted = true; chime(); }
+  } catch (err) { toast(err.message, "error"); }
+});
+$("setEmailEnabled").addEventListener("change", async (e) => {
+  try {
+    renderSettings(await api("/api/settings", { method: "PUT",
+      body: JSON.stringify({ email_enabled: e.target.checked }) }));
+  } catch (err) { toast(err.message, "error"); }
+});
+$("saveEmailBtn").addEventListener("click", async () => {
+  const email = $("setEmail").value.trim();
+  if (email && !validEmail(email)) {
+    toast("Enter a valid Gmail address, like yourname@gmail.com.", "error");
+    return;
+  }
+  try {
+    renderSettings(await api("/api/settings/email", { method: "POST",
+      body: JSON.stringify({ email }) }));
+    toast("Gmail saved. Now send a verification code.", "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+$("sendVerifyBtn").addEventListener("click", async () => {
+  try {
+    const email = $("setEmail").value.trim();
+    if (email && email !== (state.settings || {}).notification_email) {
+      if (!validEmail(email)) {
+        toast("Enter a valid Gmail address, like yourname@gmail.com.", "error");
+        return;
+      }
+      await api("/api/settings/email", { method: "POST", body: JSON.stringify({ email }) });
+    }
+    const r = await api("/api/settings/email/send-verification", { method: "POST" });
+    toast(r.message, "success");
+    await loadSettings();
+  } catch (err) { toast(err.message, "error"); }
+});
+$("verifyBtn").addEventListener("click", async () => {
+  try {
+    renderSettings(await api("/api/settings/email/verify", { method: "POST",
+      body: JSON.stringify({ code: $("verifyCode").value }) }));
+    toast("Gmail verified — you'll get an email when a link becomes working.", "success");
+    confetti(); chime();
+  } catch (err) { toast(err.message, "error"); }
+});
+$("testEmailBtn").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/settings/email/test", { method: "POST" });
+    toast(r.message, "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+$("logoutBtn").addEventListener("click", async () => {
+  await api("/api/logout", { method: "POST" }).catch(() => {});
+  location.href = "/login";
+});
+
+/* ---------------- web push ---------------- */
+function urlBase64ToUint8Array(base64) {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+}
+async function updatePushStatus() {
+  const el = $("pushStatus");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    el.textContent = "This browser doesn't support Web Push (on iPhone, add this site to " +
+      "the Home Screen first, iOS 16.4+). In-page notifications still work while it's open.";
+    return;
+  }
+  const subs = state.settings ? state.settings.push_subscriptions : 0;
+  el.textContent = `Permission: ${Notification.permission}. ` +
+    `${subs} device${subs === 1 ? "" : "s"} subscribed. ` +
+    "Push works even when this page is closed (HTTPS required).";
+  $("notifyBtn").querySelector(".btn-label").textContent =
+    Notification.permission === "granted" ? "Notifications on" : "Enable notifications";
+}
+async function enablePush() {
+  if (!("Notification" in window)) { toast("Notifications aren't supported in this browser.", "error"); return; }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    toast("Notification permission was not granted.", "error");
+    updatePushStatus();
+    return;
+  }
+  if ("serviceWorker" in navigator && "PushManager" in window) {
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const { public_key } = await api("/api/push/public-key");
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(public_key),
+        });
+      }
+      await api("/api/push/subscribe", { method: "POST",
+        body: JSON.stringify({ subscription: sub.toJSON() }) });
+      toast("Push notifications enabled on this device.", "success");
+    } catch (err) {
+      toast("In-page notifications are on, but push subscription failed: " + err.message, "error");
+    }
+  } else {
+    toast("Notifications enabled while this page is open.", "success");
+  }
+  try { await loadSettings(); } catch (_) {}
+  updatePushStatus();
+}
+$("notifyBtn").addEventListener("click", enablePush);
+$("enablePushBtn").addEventListener("click", enablePush);
+$("testPushBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/push/test", { method: "POST" });
+    toast("Test push sent.", "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+/* ---------------- boot ---------------- */
+hydrateIcons();
+(async () => {
+  try {
+    await refresh();
+    connectEvents();
+    await loadSettings();
+  } catch (err) {
+    toast("Could not load: " + err.message, "error");
+  }
+})();
