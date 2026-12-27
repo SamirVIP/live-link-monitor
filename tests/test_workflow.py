@@ -1009,11 +1009,15 @@ def main() -> int:
           == "INSERT OR IGNORE INTO outbox(a) VALUES(?)")
     import json as _json
     vercel_cfg = _json.loads((ROOT / "vercel.json").read_text())
-    check("vercel.json: maxDuration 60, static includeFiles, daily safety cron",
-          vercel_cfg["functions"]["api/index.py"]["maxDuration"] == 60
-          and vercel_cfg["functions"]["api/index.py"]["includeFiles"] == "app/static/**"
+    # Vercel's FastAPI preset serves app/main.py's top-level app with
+    # zero-config routing; a rewrite to api/index.py breaks request paths
+    # (live-verified 2026-12-28), so vercel.json must NOT contain rewrites.
+    check("vercel.json: maxDuration 60, static includeFiles, daily safety cron, no rewrites",
+          vercel_cfg["functions"]["app/main.py"]["maxDuration"] == 60
+          and vercel_cfg["functions"]["app/main.py"]["includeFiles"] == "app/static/**"
           and vercel_cfg["crons"][0]["path"] == "/api/internal/check-due"
-          and vercel_cfg["crons"][0]["schedule"] == "0 0 * * *")
+          and vercel_cfg["crons"][0]["schedule"] == "0 0 * * *"
+          and "rewrites" not in vercel_cfg)
     sys.path.insert(0, str(ROOT / "api"))
     import index as vercel_entry
     check("api/index.py exposes the FastAPI app", vercel_entry.app is not None)
