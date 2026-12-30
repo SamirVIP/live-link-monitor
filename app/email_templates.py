@@ -12,10 +12,10 @@ from __future__ import annotations
 import html as html_lib
 
 BG = "#050606"
-CARD = "#111413"
-CARD_EDGE = "#2c332e"
-TEXT = "#f4f7f4"
-MUTED = "#aeb8af"
+CARD = "#121212"
+CARD_EDGE = "#2e2e2e"
+TEXT = "#f4f4f4"
+MUTED = "#ababab"
 GREEN = "#22ff88"
 GREEN_DEEP = "#0fc95f"
 
@@ -33,12 +33,12 @@ def _shell(preheader: str, inner: str) -> str:
 <body style="margin:0;padding:0;background-color:{BG};">
 <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{_esc(preheader)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-       style="background-color:{BG};background-image:radial-gradient(120% 90% at 50% 0%, #101312 0%, {BG} 60%);">
+       style="background-color:{BG};background-image:radial-gradient(120% 90% at 50% 0%, #141414 0%, {BG} 60%);">
 <tr><td align="center" style="padding:36px 16px 44px 16px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"
        style="width:100%;max-width:600px;">
 {inner}
-<tr><td align="center" style="padding:26px 10px 0 10px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#77837a;">
+<tr><td align="center" style="padding:26px 10px 0 10px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#7d7d7d;">
 Live Link Monitor &middot; All times are Bangladesh time (Asia/Dhaka, UTC+6)
 </td></tr>
 </table>
@@ -49,20 +49,20 @@ Live Link Monitor &middot; All times are Bangladesh time (Asia/Dhaka, UTC+6)
 def _header(kicker: str) -> str:
     return f"""
 <tr><td align="center" style="padding:0 0 8px 0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="font-size:12px;font-weight:700;letter-spacing:3px;color:{GREEN};text-transform:uppercase;">{_esc(kicker)}</div>
+<div style="font-size:12px;font-weight:700;letter-spacing:3px;color:#d9d9d9;text-transform:uppercase;">{_esc(kicker)}</div>
 <div style="font-size:15px;font-weight:600;color:{MUTED};padding-top:6px;">Live Link Monitor</div>
 </td></tr>"""
 
 
 def _card_open() -> str:
     return f"""
-<tr><td style="background-color:{CARD};background-image:linear-gradient(150deg,#1c201d 0%,#111413 55%,#0a1a16 100%);
+<tr><td style="background-color:{CARD};background-image:linear-gradient(150deg,#1e1e1e 0%,#121212 55%,#0a0a0a 100%);
 border:1px solid {CARD_EDGE};border-radius:28px;padding:40px 36px;
-box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 44px rgba(34,255,136,0.16);">"""
+box-shadow:0 24px 60px rgba(0,0,0,0.55);">"""
 
 
 def _detail_row(label: str, value_html: str, last: bool = False) -> str:
-    border = "" if last else f"border-bottom:1px solid #232825;"
+    border = "" if last else f"border-bottom:1px solid #262626;"
     return f"""
 <tr>
 <td style="padding:13px 4px;{border}font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;font-weight:700;letter-spacing:1.5px;color:{MUTED};text-transform:uppercase;white-space:nowrap;vertical-align:top;">{_esc(label)}</td>
@@ -72,10 +72,10 @@ def _detail_row(label: str, value_html: str, last: bool = False) -> str:
 
 def _button(href: str, label: str, primary: bool = True) -> str:
     if primary:
-        style = (f"background-color:{GREEN_DEEP};background-image:linear-gradient(180deg,#5cffab,#12e876);"
-                 "color:#04150b;border:1px solid #7dffc4;box-shadow:0 8px 26px rgba(20,240,130,0.35);")
+        style = ("background-color:#e8e8e8;background-image:linear-gradient(180deg,#f4f4f4,#c9c9c9);"
+                 "color:#0a0a0a;border:1px solid #ffffff;box-shadow:0 8px 22px rgba(0,0,0,0.4);")
     else:
-        style = ("background-color:#20241f;color:#f4f7f4;border:1px solid #454f47;")
+        style = ("background-color:#222222;color:#f4f4f4;border:1px solid #4a4a4a;")
     return f"""<a href="{_esc(href)}" target="_blank"
 style="display:inline-block;padding:14px 30px;border-radius:999px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:800;text-decoration:none;{style}">{_esc(label)}</a>"""
 
@@ -114,7 +114,7 @@ def working_email(title: str, url: str, http_status, response_ms,
 <tr><td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
 <td align="center" valign="middle" width="92" height="92"
-style="width:92px;height:92px;border-radius:50%;background-color:#0d2b1a;background-image:linear-gradient(160deg,#17e87c,#0a8a4c);border:2px solid #7dffc4;box-shadow:0 0 34px rgba(34,255,136,0.65),0 0 80px rgba(34,255,136,0.30);font-family:Arial,sans-serif;font-size:52px;font-weight:700;line-height:92px;color:#04150b;">&#10003;</td>
+style="width:92px;height:92px;border-radius:50%;background-color:#e8e8e8;background-image:linear-gradient(160deg,#f4f4f4,#bdbdbd);border:2px solid #ffffff;box-shadow:0 14px 34px rgba(0,0,0,0.5);font-family:Arial,sans-serif;font-size:52px;font-weight:700;line-height:92px;color:#0a0a0a;">&#10003;</td>
 </tr></table>
 </td></tr>
 <tr><td align="center" style="padding:26px 0 0 0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
@@ -122,11 +122,11 @@ style="width:92px;height:92px;border-radius:50%;background-color:#0d2b1a;backgro
 </td></tr>
 <tr><td align="center" style="padding:22px 6px 0 6px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:22px;font-weight:800;line-height:30px;color:{TEXT};word-break:break-word;">{_esc(title)}</td></tr>
 <tr><td align="center" style="padding:8px 6px 0 6px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;word-break:break-all;">
-<a href="{_esc(url)}" target="_blank" style="color:#7dffc4;text-decoration:none;">{_esc(url)}</a>
+<a href="{_esc(url)}" target="_blank" style="color:#e8e8e8;text-decoration:underline;">{_esc(url)}</a>
 </td></tr>
 <tr><td style="padding:28px 0 0 0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-style="background-color:rgba(255,255,255,0.04);border:1px solid #2c332e;border-radius:20px;">
+style="background-color:rgba(255,255,255,0.04);border:1px solid #2e2e2e;border-radius:20px;">
 <tr><td style="padding:6px 20px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {_detail_row("Status", f'<span style="color:{GREEN};">WORKING</span>')}
@@ -163,7 +163,7 @@ Enter this code in Settings to confirm this address for
 working-link notifications. It expires in 30 minutes.
 </td></tr>
 <tr><td align="center" style="padding:28px 0 0 0;">
-<span style="display:inline-block;padding:18px 38px;border-radius:20px;background-color:#0a0c0b;border:1px solid #39423b;box-shadow:0 0 28px rgba(34,255,136,0.22);font-family:'SF Mono',Consolas,Menlo,monospace;font-size:40px;font-weight:800;letter-spacing:10px;color:{GREEN};">{_esc(code)}</span>
+<span style="display:inline-block;padding:18px 38px;border-radius:20px;background-color:#0a0c0b;border:1px solid #3d3d3d;font-family:'SF Mono',Consolas,Menlo,monospace;font-size:40px;font-weight:800;letter-spacing:10px;color:#f4f4f4;">{_esc(code)}</span>
 </td></tr>
 <tr><td align="center" style="padding:30px 0 4px 0;">{_button(verify_url, "Verify email")}</td></tr>
 <tr><td align="center" style="padding:20px 14px 0 14px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:{MUTED};">
@@ -196,18 +196,18 @@ def test_email(provider_label: str, sent_bdt: str, dashboard_url: str = ""):
 <tr><td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
 <td align="center" valign="middle" width="76" height="76"
-style="width:76px;height:76px;border-radius:50%;background-color:#0d2b1a;background-image:linear-gradient(160deg,#17e87c,#0a8a4c);border:2px solid #7dffc4;box-shadow:0 0 30px rgba(34,255,136,0.55);font-family:Arial,sans-serif;font-size:42px;font-weight:700;line-height:76px;color:#04150b;">&#10003;</td>
+style="width:76px;height:76px;border-radius:50%;background-color:#e8e8e8;background-image:linear-gradient(160deg,#f4f4f4,#bdbdbd);border:2px solid #ffffff;box-shadow:0 12px 30px rgba(0,0,0,0.5);font-family:Arial,sans-serif;font-size:42px;font-weight:700;line-height:76px;color:#0a0a0a;">&#10003;</td>
 </tr></table>
 </td></tr>
 <tr><td align="center" style="padding:22px 6px 0 6px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:24px;font-weight:800;color:{TEXT};">Email is working</td></tr>
 <tr><td align="center" style="padding:12px 10px 0 10px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:{MUTED};">
 This test confirms your notification setup. When a monitored link
-becomes <strong style="color:{GREEN};">WORKING</strong>, the alert
+becomes <strong style="color:#f4f4f4;">WORKING</strong>, the alert
 email will arrive at this address.
 </td></tr>
 <tr><td style="padding:26px 0 0 0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-style="background-color:rgba(255,255,255,0.04);border:1px solid #2c332e;border-radius:20px;">
+style="background-color:rgba(255,255,255,0.04);border:1px solid #2e2e2e;border-radius:20px;">
 <tr><td style="padding:6px 20px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {_detail_row("Provider", _esc(provider_label))}

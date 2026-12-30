@@ -69,7 +69,7 @@ let toastTimer;
 function toast(msg, kind = "info") {
   const el = $("toast");
   const iconName = kind === "success" ? "check" : kind === "error" ? "alert" : "bell";
-  el.innerHTML = `${icon(iconName, kind === "success" ? "ic-green" : kind === "error" ? "ic-red" : "")}<span>${esc(msg)}</span>`;
+  el.innerHTML = `${icon(iconName, kind === "success" ? "ic-silver" : kind === "error" ? "ic-red" : "")}<span>${esc(msg)}</span>`;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
@@ -116,8 +116,8 @@ function confetti() {
   const ctx = canvas.getContext("2d");
   canvas.width = innerWidth; canvas.height = innerHeight;
   canvas.classList.remove("hidden");
-  const colors = ["#22ff88", "#5cffab", "#ffffff", "#c9d4cb", "#12e876", "#8b968e"];
-  const parts = Array.from({ length: 130 }, () => ({
+  const colors = ["#ffffff", "#e8e8e8", "#c9c9c9", "#9a9a9a", "#6f6f6f", "#d4d4d4"];
+  const parts = Array.from({ length: 70 }, () => ({
     x: Math.random() * canvas.width,
     y: -30 - Math.random() * canvas.height * 0.35,
     w: 6 + Math.random() * 7, h: 8 + Math.random() * 9,
@@ -215,7 +215,8 @@ setInterval(() => {
   document.querySelectorAll("[data-countdown]").forEach((el) => {
     let sec = Number(el.dataset.countdown);
     if (sec > 0) { sec -= 1; el.dataset.countdown = sec; }
-    el.textContent = `Next check ${countdownText(sec)}`;
+    const text = `Next check ${countdownText(sec)}`;
+    if (el.textContent !== text) el.textContent = text;
   });
 }, 1000);
 
@@ -225,11 +226,10 @@ function avatarHtml(link) {
   let hash = 0;
   for (const ch of host) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
   const letter = (host.replace(/^www\./, "").match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
-  // Green-to-gray family only: emerald hue band + silver-gray depth,
-  // varied per host so cards stay distinguishable within the theme.
-  const hue = 132 + (hash % 34);            // 132-165 emerald
-  const light = 38 + (hash % 18);           // 38-55%
-  return `<div class="avatar" style="background:linear-gradient(145deg,hsl(${hue} 72% ${light}%),hsl(${hue - 18} 14% ${Math.max(22, light - 14)}%))" aria-hidden="true">
+  // Black/gray family only (green is reserved for working links):
+  // silver-to-charcoal depth varied per host.
+  const light = 34 + (hash % 24);           // 34-57% gray
+  return `<div class="avatar" style="background:linear-gradient(145deg,hsl(0 0% ${light}%),hsl(0 0% ${Math.max(16, light - 16)}%))" aria-hidden="true">
     <span>${esc(letter)}</span>
     ${origin ? `<img src="${esc(origin)}/favicon.ico" alt="" loading="lazy" onerror="this.remove()">` : ""}
   </div>`;
@@ -337,8 +337,46 @@ function cardHtml(link) {
     </div>
   </article>`;
 }
+/* Diffing render: unchanged cards keep their DOM node (no rebuild, no
+   image reload, no layout thrash on every 5s poll). The countdown value
+   is excluded from the signature and patched in place instead. */
+const cardSignatures = new Map();
+function cardSignature(html) {
+  return html.replace(/data-countdown="\d+"/, "data-countdown")
+             .replace(/Next check [^<]+/, "Next check");
+}
 function renderLinks() {
-  $("cards").innerHTML = state.links.map(cardHtml).join("");
+  const container = $("cards");
+  const existing = new Map();
+  for (const node of container.children) existing.set(Number(node.dataset.id), node);
+  const seen = new Set();
+  let cursor = container.firstChild;
+  for (const link of state.links) {
+    seen.add(link.id);
+    const html = cardHtml(link);
+    const sig = cardSignature(html);
+    let node = existing.get(link.id);
+    if (!node || cardSignatures.get(link.id) !== sig) {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = html.trim();
+      const fresh = tpl.content.firstElementChild;
+      if (node) node.replaceWith(fresh);
+      node = fresh;
+      cardSignatures.set(link.id, sig);
+    } else if (link.next_check_in_seconds !== null
+               && link.next_check_in_seconds !== undefined) {
+      const cd = node.querySelector("[data-countdown]");
+      if (cd) {
+        cd.dataset.countdown = link.next_check_in_seconds;
+        cd.textContent = `Next check ${countdownText(link.next_check_in_seconds)}`;
+      }
+    }
+    if (node !== cursor) container.insertBefore(node, cursor);
+    cursor = node.nextSibling;
+  }
+  for (const [id, node] of existing) {
+    if (!seen.has(id)) { node.remove(); cardSignatures.delete(id); }
+  }
   const empty = state.links.length === 0;
   $("empty").classList.toggle("hidden", !empty);
   if (empty) {
@@ -354,15 +392,20 @@ function renderLinks() {
   renderTagBar();
 }
 $("emptyAddBtn").addEventListener("click", () => highlightField($("addUrl")));
+let tagBarSignature = "";
 function renderTagBar() {
   const bar = $("tagBar");
-  if (!state.tags.length) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  if (!state.tags.length) {
+    if (tagBarSignature !== "") { bar.classList.add("hidden"); bar.innerHTML = ""; tagBarSignature = ""; }
+    return;
+  }
   bar.classList.remove("hidden");
-  bar.innerHTML =
+  const html =
     `<button type="button" class="chip ${state.tag === "" ? "chip-on" : ""}" data-tag="">${icon("tag", "ic-sm")}All tags</button>` +
     state.tags.map((t) =>
       `<button type="button" class="chip ${state.tag.toLowerCase() === t.tag.toLowerCase() ? "chip-on" : ""}"
         data-tag="${esc(t.tag)}">${icon("tag", "ic-sm")}${esc(t.tag)} <span class="chip-count">${t.count}</span></button>`).join("");
+  if (html !== tagBarSignature) { bar.innerHTML = html; tagBarSignature = html; }
 }
 $("tagBar").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-tag]");
@@ -477,7 +520,7 @@ function renderEmailSetup() {
     $("setupLaterBtn").classList.add("hidden");
     $("setupTitle").textContent = "Email alerts are on";
     $("setupText").innerHTML =
-      `When any link turns <strong class="green">WORKING</strong>, the alert email goes to your Gmail.`;
+      `When any link turns <strong>WORKING</strong>, the alert email goes to your Gmail.`;
     $("setupDoneText").textContent =
       `Email alerts on — sending to ${s.notification_email}`;
     return;
@@ -490,7 +533,7 @@ function renderEmailSetup() {
   $("setupTitle").textContent = "Get notified on Gmail";
   $("setupText").innerHTML =
     `Four quick steps. The moment any monitored link turns
-     <strong class="green">WORKING</strong>, we email that Gmail — even
+     <strong>WORKING</strong>, we email that Gmail — even
      when this page is closed.`;
   // Step 1 panel only while the key is the missing piece.
   $("setupResendPanel").classList.toggle("hidden", s.setup_step !== "resend_key");
@@ -635,10 +678,16 @@ function notifyWorking(link) {
   confetti();
   chime();
   if ("Notification" in window && Notification.permission === "granted") {
+    const detected = link.first_working_at ? Date.parse(link.first_working_at) : NaN;
     const n = new Notification("Your link is now WORKING!", {
-      body: `${link.display_title}\n${link.url}`,
+      body: `${link.display_title}\n${link.url}` +
+        (link.first_working_bdt ? `\nDetected: ${link.first_working_bdt}` : ""),
       tag: `link-working-${link.id}`,
+      renotify: true,
+      timestamp: Number.isNaN(detected) ? Date.now() : detected,
+      vibrate: [200, 100, 200],
       icon: "/favicon.svg",
+      badge: "/favicon.svg",
     });
     n.onclick = () => { window.focus(); n.close(); };
   }
@@ -666,6 +715,7 @@ async function refresh() {
   observeTransitions(data.links);
   renderLinks();
   renderStats();
+  scheduleCheckDue();
 }
 let refreshQueued = false;
 function queueRefresh() {
@@ -697,7 +747,9 @@ function connectEvents() {
   };
   es.onerror = () => { /* browser auto-reconnects; polling covers gaps */ };
 }
-setInterval(() => { refresh().catch(() => {}); }, 5000);
+setInterval(() => {
+  if (document.visibilityState === "visible") refresh().catch(() => {});
+}, 5000);
 
 /* ---------------- actions ---------------- */
 $("addForm").addEventListener("submit", async (e) => {
@@ -844,7 +896,7 @@ $("bulkSubmitBtn").addEventListener("click", async () => {
     const result = $("bulkResult");
     result.classList.remove("hidden");
     result.innerHTML =
-      `<p class="bulk-summary">${icon("check", "ic-green")} Added ${r.added_count}` +
+      `<p class="bulk-summary">${icon("check", "ic-silver")} Added ${r.added_count}` +
       (r.skipped_count ? ` · ${icon("alert", "ic-red")} Skipped ${r.skipped_count}` : "") + `</p>` +
       (r.skipped.length
         ? `<ul>${r.skipped.map((s) =>
@@ -970,7 +1022,7 @@ function renderResendSettings(s) {
     $("replaceResendKeyBtn").disabled = true;
     $("removeResendKeyBtn").disabled = true;
     status.innerHTML =
-      `${icon("check", "ic-green")} Resend connected via server setting ` +
+      `${icon("check", "ic-silver")} Resend connected via server setting ` +
       `(<code>RESEND_API_KEY</code>). It takes precedence — change it in ` +
       `your hosting dashboard.`;
     return;
@@ -982,7 +1034,7 @@ function renderResendSettings(s) {
     saved.classList.remove("hidden");
     $("resendKeyMasked").textContent = s.resend_key_masked;
     status.innerHTML =
-      `${icon("check", "ic-green")} Resend connected via website settings` +
+      `${icon("check", "ic-silver")} Resend connected via website settings` +
       (s.resend_key_verified === "unverified"
         ? ` — saved, but it could not be verified yet. Send a test email below to confirm.`
         : `.`) +
@@ -1013,14 +1065,14 @@ function renderSettings(s) {
   $("logoutBtn").classList.toggle("hidden", !s.auth_required);
   renderResendSettings(s);
   $("providerStatus").innerHTML = s.email_configured
-    ? `${icon("check", "ic-green")} Email sending is ready via <strong>${esc(s.email_provider_label)}</strong>.`
+    ? `${icon("check", "ic-silver")} Email sending is ready via <strong>${esc(s.email_provider_label)}</strong>.`
     : `${icon("alert", "ic-red")} Email sending is not set up yet. ` +
       `Add your Resend API key above (recommended) — verification and ` +
       `email alerts cannot be sent until then.`;
   $("emailStatus").innerHTML = !s.notification_email
     ? "Step 2: enter your Gmail above so working-link alerts can reach you."
     : s.email_verified
-      ? `${icon("check", "ic-green")} ${esc(s.notification_email)} is verified. Working-link alerts go to this Gmail.`
+      ? `${icon("check", "ic-silver")} ${esc(s.notification_email)} is verified. Working-link alerts go to this Gmail.`
       : !s.email_configured
         ? `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved. Do Step 1 (Resend API key) so we can email your verification code.`
         : `${icon("alert", "ic-red")} ${esc(s.notification_email)} is saved but NOT verified yet — enter the 6-digit code to turn alerts on.`;
@@ -1255,15 +1307,30 @@ $("testPushBtn").addEventListener("click", async () => {
   } catch (err) { toast(err.message, "error"); }
 });
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.register("/sw.js")
+    .then((reg) => reg.update().catch(() => {}))
+    .catch(() => {});
 }
 
 /* ---------------- serverless checking driver ----------------
    On Vercel there is no background loop: the external cron calls the
-   server every minute, and while this tab is open it also asks the server
-   to run a due-check pass every 30s (and when the tab becomes visible
-   again), so the user-set interval is honoured exactly while watching. */
+   server every minute, and while this tab is open it schedules the next
+   due-check at the EXACT next-due moment reported by the server
+   (clamped 2s..30s), rescheduling after every response — not a fixed
+   30s poll that could detect up to 30s late. Pauses while hidden and
+   fires immediately on return if overdue. */
 let checkDueBusy = false;
+let checkDueTimer = null;
+let checkDueAt = 0;
+function scheduleCheckDue(nextInSeconds) {
+  if (!state.settings || !state.settings.serverless) return;
+  const next = nextInSeconds !== undefined ? nextInSeconds : state.nextCheckIn;
+  if (next === null || next === undefined) return;
+  const delayMs = Math.max(2000, Math.min(30000, (next + 0.2) * 1000));
+  checkDueAt = Date.now() + delayMs;
+  clearTimeout(checkDueTimer);
+  checkDueTimer = setTimeout(driveCheckDue, delayMs);
+}
 async function driveCheckDue() {
   if (!state.settings || !state.settings.serverless) return;
   if (document.visibilityState !== "visible" || checkDueBusy) return;
@@ -1271,12 +1338,20 @@ async function driveCheckDue() {
   try {
     const r = await api("/api/check-due-now", { method: "POST" });
     if (r.checked > 0) await refresh();
-  } catch (_) { /* polling + external cron cover gaps */ }
+    else if (r.stats) { state.stats = r.stats; renderStats(); }
+    scheduleCheckDue(r.next_due_in_seconds !== undefined
+      ? r.next_due_in_seconds
+      : (r.stats ? r.stats.next_check_in_seconds : undefined));
+  } catch (_) {
+    scheduleCheckDue(30); /* retry; polling + external cron cover gaps */
+  }
   checkDueBusy = false;
 }
-setInterval(driveCheckDue, 30000);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") driveCheckDue();
+  if (document.visibilityState !== "visible") return;
+  refresh().catch(() => {});
+  if (Date.now() >= checkDueAt) driveCheckDue();
+  else scheduleCheckDue(Math.max(0, (checkDueAt - Date.now()) / 1000));
 });
 
 /* ---------------- boot ---------------- */

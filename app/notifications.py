@@ -316,10 +316,19 @@ def send_push(subscription: dict, payload: dict, vapid_private_key: str,
     # Pass a loaded Vapid instance, never the raw stored string (see
     # load_vapid for why the string path breaks on PEM).
     vapid = load_vapid(vapid_private_key)
+    # Urgency=high asks the push service (FCM/APNs) to wake the device
+    # immediately instead of batching for battery; TTL keeps the alert
+    # deliverable for an hour if the phone is briefly offline; Topic
+    # collapses repeats per link. Without urgency, Android may defer
+    # delivery — a real cause of "notification came late".
+    link_id = payload.get("link_id")
+    topic = f"link-{link_id}"[:32] if link_id else "live-link-monitor"
     webpush(
         subscription_info=subscription,
         data=json.dumps(payload),
         vapid_private_key=vapid,
         vapid_claims={"sub": vapid_subject},
         timeout=20,
+        ttl=3600,
+        headers={"Urgency": "high", "Topic": topic},
     )

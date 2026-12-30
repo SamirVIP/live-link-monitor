@@ -686,9 +686,14 @@ def _enqueue_notifications(state: AppState, conn, link_row: dict, detected_at,
             "subscription": json.loads(sub["subscription_json"]),
             "notification": {
                 "title": "Your link is now WORKING!",
-                "body": f"{title}\n{link_row['url']}",
+                "body": f"{title}\n{link_row['url']}\nDetected: {detected_bdt}",
                 "url": "/",
                 "link_id": link_row["id"],
+                # Exact detection moment: SW uses it as notification
+                # timestamp so the bar shows when it turned working,
+                # not whenever the push service delivered it.
+                "detected_at": detected_iso,
+                "detected_bdt": detected_bdt,
             },
         }
         conn.execute(
@@ -762,15 +767,27 @@ async def run_check_window(state: AppState, window_seconds: float,
     while True:
         ids = due_link_ids(state)
         if ids:
-            results = await asyncio.gather(
-                *(perform_check(state, i) for i in ids),
-                return_exceptions=True)
-            for link_id, result in zip(ids, results):
-                if isinstance(result, dict):
-                    checked += 1
-                    link_ids.append(link_id)
-                    if result.get("status") == "working":
-                        became_working += 1
+            # Flush as EACH check completes: a slow target must not delay
+            # the email/push for a link that already turned WORKING.
+            tasks = {asyncio.create_task(perform_check(state, i)): i for i in ids}
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    link_id = tasks[task]
+                    try:
+                        result = task.result()
+                    except Exception:
+                        continue
+                    if isinstance(result, dict):
+                        checked += 1
+                        link_ids.append(link_id)
+                        if result.get("status") == "working":
+                            became_working += 1
+                            outbox = await process_outbox(state)
+                            emails_sent += outbox.get("emails_sent", 0)
+                            pushes_sent += outbox.get("pushes_sent", 0)
         outbox = await process_outbox(state)
         emails_sent += outbox.get("emails_sent", 0)
         pushes_sent += outbox.get("pushes_sent", 0)
@@ -1946,7 +1963,8 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
                        "subscription": json.loads(sub["subscription_json"]),
                        "notification": {"title": "Live Link Monitor test",
                                         "body": "Push notifications are working.",
-                                        "url": "/"}}
+                                        "url": "/", "detected_at": now,
+                                        "detected_bdt": format_dhaka(utcnow())}}
             state.db.execute(
                 """INSERT INTO outbox(link_id, kind, dedupe_key, payload_json,
                    next_attempt_at, created_at) VALUES(NULL, 'push', ?, ?, ?, ?)""",
@@ -1967,8 +1985,9 @@ def create_app(db_path: str | None = None, start_scheduler: bool = True,
 
     @app.post("/api/check-due-now")
     async def check_due_now():
-        """Dashboard-driven pass (serverless): the open tab calls this every
-        ~30s so timing stays exact while the user watches, even before the
+        """Dashboard-driven pass (serverless): the open tab schedules this
+        at the exact next-due moment so timing stays exact while the user
+        watches, even before the
         external cron is set up. One quick pass, no sleeping. Protected by
         the same site-password auth as every other API."""
         result = await run_check_window(state, window_seconds=2,

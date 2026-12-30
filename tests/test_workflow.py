@@ -1452,6 +1452,8 @@ def main() -> int:
     real_webpush = _pw.webpush
     def fake_webpush(**kw):
         captured.update(kw)
+        captured["push_headers"] = kw.get("headers")
+        captured["push_ttl"] = kw.get("ttl")
         captured["headers"] = kw["vapid_private_key"].sign(
             {"sub": kw["vapid_claims"]["sub"],
              "aud": "https://push.example.com"})
@@ -1461,11 +1463,18 @@ def main() -> int:
             {"endpoint": "https://push.example.com/sub/abc",
              "keys": {"p256dh": "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
                       "auth": "AAECAwQFBgcICQoLDA0ODw"}},
-            {"title": "t", "body": "b"}, priv_pem, "mailto:test@example.com")
+            {"title": "t", "body": "b", "link_id": 7,
+             "detected_at": "2026-12-28T03:45:00Z"},
+            priv_pem, "mailto:test@example.com")
     finally:
         _pw.webpush = real_webpush
     check("send_push signs with stored PEM key (no deserialize error)",
           captured["headers"]["Authorization"].startswith("vapid t="))
+    check("push sent with Urgency high + TTL + per-link Topic",
+          captured["push_headers"] == {"Urgency": "high", "Topic": "link-7"}
+          and captured["push_ttl"] == 3600, str(captured.get("push_headers")))
+    check("push payload carries detected_at",
+          '"detected_at": "2026-12-28T03:45:00Z"' in captured["data"])
     try:
         notif.send_push({"endpoint": "https://push.example.com/x"},
                         {"title": "t"}, "garbage-key", "mailto:test@example.com")
@@ -1706,16 +1715,113 @@ def main() -> int:
     check("unexpected checker failure -> not-working, no 500",
           r.status_code == 200 and r.json()["status"] == "not_working"
           and "retry" in (r.json()["last_error"] or ""), r.text[:200])
-    # Theme: green-to-black+gray, no blue/violet/red aurora orbs.
+    # Theme: BLACK AND GRAY; green ONLY for working links.
     style_css = (ROOT / "app/static/style.css").read_text()
     login_html = (ROOT / "app/static/login.html").read_text()
-    check("theme has no blue/violet/red orbs",
+    app_js = (ROOT / "app/static/app.js").read_text()
+    sw_js = (ROOT / "app/static/sw.js").read_text()
+    check("theme has no colored orbs",
           all(s not in style_css + login_html + index_html for s in
-              ("orb-blue", "orb-violet", "orb-red",
+              ("orb-blue", "orb-violet", "orb-red", "orb-green", "orb-deep",
                "rgba(40, 110, 255", "rgba(150, 80, 255")))
-    check("theme base is black/gray with green accent",
-          "--bg: #050606" in style_css and "--green: #22ff88" in style_css
-          and "#050606" in login_html)
+    check("theme base is black/gray",
+          "--bg: #050606" in style_css and "#050606" in login_html)
+    # CSS scan: every green token must sit in a working-status selector.
+    green_tokens = ("--green", "34,255,136", "34, 255, 136", "#22ff88",
+                    "#63ffb2", "#17e87c", "#5cffab", "#12e876")
+    allowed = ("--green:", "--green-soft:", ".card.working",
+               ".working .status-dot", ".badge.working", ".spark-ok",
+               ".hist-dot.ok")
+    offenders = []
+    for block in re.findall(r"([^{}]+)\{([^{}]*)\}", style_css):
+        selector, body = block[0].strip().split("\n")[-1].strip(), block[1]
+        if any(t in body for t in green_tokens) and \
+                not any(a in selector or a in body for a in allowed):
+            offenders.append(selector)
+    check("green only in working-link selectors", not offenders,
+          str(offenders))
+    check("no green in login/favicon/index chrome",
+          all(t not in login_html + index_html
+              + (ROOT / "app/static/favicon.svg").read_text()
+              for t in ("#22ff88", "34,255,136", "5cffab", "12e876")))
+    check("confetti + avatars are gray family",
+          "#22ff88" not in app_js and "hsl(0 0%" in app_js
+          and '"#ffffff", "#e8e8e8"' in app_js)
+    from app import email_templates as _et
+    _subj, _text, _html = _et.working_email(
+        "T", "https://example.com", 200, 42, "28 December 2026, 9:45 AM BDT")
+    check("working email carries BDT first-detected time",
+          "28 December 2026, 9:45 AM BDT" in _text and "9:45 AM BDT" in _html)
+    _v = _et.verification_email("123456", "https://example.com/verify")[2]
+    _t = _et.test_email("Resend", "28 December 2026, 9:45 AM BDT")[2]
+    check("email green only on WORKING badge/status",
+          all(t not in _v + _t for t in ("#22ff88", "34,255,136", "17e87c"))
+          and _html.count("WORKING") >= 2 and "#22ff88" in _html)
+    # Notification timeliness: SW + scheduling + diffing render.
+    check("SW skipWaiting/claim/timestamp/renotify/versioned",
+          all(t in sw_js for t in ("skipWaiting", "clients.claim",
+              "renotify: true", "timestamp", "detected_at", "SW_VERSION")))
+    check("dashboard schedules check at exact next-due (clamped)",
+          "scheduleCheckDue" in app_js and "Math.max(2000, Math.min(30000"
+          in app_js and "setInterval(driveCheckDue, 30000)" not in app_js
+          and "visibilitychange" in app_js)
+    check("render diffing preserves unchanged card DOM",
+          "cardSignatures" in app_js and "replaceWith" in app_js
+          and '$("cards").innerHTML = state.links.map(cardHtml)' not in app_js)
+    check("perf: reduced blur on coarse pointers + containment",
+          "(pointer: coarse)" in style_css and "blur(8px)" in style_css
+          and "content-visibility: auto" in style_css
+          and "glow-green" not in style_css and "drift" not in style_css
+          and "prefers-reduced-motion" in style_css)
+    # Window loop flushes outbox as each check completes: a slow second
+    # link must not delay the push for the link already WORKING.
+    flush_app = create_app(db_path=os.path.join(tmp, "flush.db"),
+                           start_scheduler=False)
+    fstate = flush_app.state.monitor
+    fstate.serverless = True
+    now_iso = _main.iso(_main.utcnow())
+    for url in ("https://fast.example/", "https://slow.example/"):
+        fstate.db.execute(
+            "INSERT INTO links(title,url,created_at,updated_at) "
+            "VALUES('',?,?,?)", (url, now_iso, now_iso))
+    order = []
+    fstate.push_sender = lambda sub, payload, key, subject: order.append(
+        ("push", payload.get("link_id")))
+    real_perform = _main.perform_check
+    async def fake_perform(state_, link_id):
+        if link_id == 1:
+            with state_.db.transaction() as conn:
+                _main._enqueue_notifications(
+                    state_, conn,
+                    {"id": 1, "title": "Fast", "url": "https://fast.example/"},
+                    _main.utcnow(), 200, 10)
+            # need a subscription for push enqueue: inserted below instead
+            return {"status": "working"}
+        await asyncio.sleep(0.6)
+        order.append(("slow-done", link_id))
+        return {"status": "not_working"}
+    fstate.db.execute(
+        "INSERT INTO push_subscriptions(endpoint,subscription_json,"
+        "created_at,updated_at) VALUES('https://push.example.com/x',?,?,?)",
+        (json.dumps({"endpoint": "https://push.example.com/x",
+                     "keys": {"p256dh": "x", "auth": "y"}}),
+         now_iso, now_iso))
+    _main.perform_check = fake_perform
+    try:
+        asyncio.run(_main.run_check_window(fstate, window_seconds=0,
+                                           allow_sleep=False))
+    finally:
+        _main.perform_check = real_perform
+    check("outbox flushed immediately, before slow check finishes",
+          order and order[0][0] == "push" and ("slow-done", 2) in order,
+          str(order))
+    prow = fstate.db.query_one(
+        "SELECT payload_json FROM outbox WHERE kind='push'")
+    ppayload = json.loads(prow["payload_json"])["notification"]
+    check("enqueued push payload has detected_at + BDT body",
+          bool(ppayload.get("detected_at"))
+          and "Detected:" in ppayload["body"] and "BDT" in ppayload["body"],
+          str(ppayload))
 
     print(f"\nALL {len(PASSED)} CHECKS PASSED")
     return 0
